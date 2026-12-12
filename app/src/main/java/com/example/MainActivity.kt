@@ -26,7 +26,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.data.AuthSessionStore
 import com.example.data.FirebaseSafety
 import com.example.service.RadioSessionManager
 import com.example.ui.HardwarePttBridge
@@ -108,14 +107,12 @@ private fun AppContent(maxRefreshRate: Int) {
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
     val firebaseAvailable = remember { FirebaseSafety.ensureFirebaseInitialized(context) }
-    val authStore = remember { AuthSessionStore(context) }
 
     var currentUser by remember {
         mutableStateOf(
             if (firebaseAvailable) runCatching { Firebase.auth.currentUser }.getOrNull() else null
         )
     }
-    var isGuestMode by remember { mutableStateOf(authStore.isGuestMode()) }
 
     val requiredPermissions = remember {
         buildList {
@@ -144,33 +141,20 @@ private fun AppContent(maxRefreshRate: Int) {
         } else {
             val listener = FirebaseAuth.AuthStateListener { auth ->
                 currentUser = auth.currentUser
-                if (auth.currentUser != null) {
-                    authStore.setGuestMode(false)
-                    isGuestMode = false
-                }
             }
             Firebase.auth.addAuthStateListener(listener)
             onDispose { Firebase.auth.removeAuthStateListener(listener) }
         }
     }
 
-    val activeUid = when {
-        currentUser != null -> currentUser!!.uid
-        isGuestMode -> FirebaseSafety.GUEST_UID
-        else -> null
-    }
+    val activeUid = currentUser?.uid
 
     if (activeUid == null) {
         AuthScreen(
             onAuthSuccess = {
-                isGuestMode = false
                 if (firebaseAvailable) {
                     currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
                 }
-            },
-            onGuestModeClick = {
-                authStore.setGuestMode(true)
-                isGuestMode = true
             }
         )
     } else {
@@ -189,7 +173,6 @@ private fun AppContent(maxRefreshRate: Int) {
                 viewModel = vm,
                 onSignOutClick = {
                     RadioSessionManager.shutdownCurrentSession(context)
-                    isGuestMode = false
                     signOut(
                         context = context,
                         credentialManager = credentialManager,

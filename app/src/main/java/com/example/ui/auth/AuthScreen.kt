@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material3.Button
@@ -25,7 +24,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,7 +46,6 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
-import com.example.data.AuthSessionStore
 import com.example.data.FirebaseSafety
 import com.example.data.findActivity
 import com.example.ui.RadioMode
@@ -113,7 +110,6 @@ fun attemptAutoSignIn(
                 Firebase.auth.signInWithCredential(
                     GoogleAuthProvider.getCredential(token, null)
                 ).await()
-                AuthSessionStore(context).setGuestMode(false)
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
@@ -133,12 +129,12 @@ fun onGoogleSignInClicked(
     onAuthCancelled: () -> Unit = {}
 ) {
     if (!FirebaseSafety.ensureFirebaseInitialized(context)) {
-        onAuthError("التسجيل السحابي غير متاح حالياً — يمكنك الدخول كضيف")
+        onAuthError("التسجيل السحابي غير متاح حالياً، تأكد من إعدادات التطبيق")
         return
     }
     val clientId = FirebaseSafety.getWebClientId(context)
     if (clientId.isNullOrBlank()) {
-        onAuthError("إعدادات تسجيل الدخول غير مكتملة — يمكنك الدخول كضيف")
+        onAuthError("إعدادات تسجيل الدخول عبر Google غير مكتملة")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -180,7 +176,6 @@ fun signOut(
     scope: CoroutineScope,
     onSignOutComplete: () -> Unit = {}
 ) {
-    AuthSessionStore(context).setGuestMode(false)
     scope.launch {
         withContext(NonCancellable) {
             try {
@@ -199,8 +194,7 @@ fun signOut(
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit,
-    onGuestModeClick: () -> Unit
+    onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -292,7 +286,7 @@ fun AuthScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
-                        text = "سجّل الدخول لإنشاء غرفة لاسلكي ومشاركة رمزها مع أصدقائك عبر الإنترنت، أو جرّب التطبيق محلياً كضيف.",
+                        text = "سجّل الدخول بحساب Google لإنشاء غرفة لاسلكي ومشاركة رمزها مع أصدقائك عبر الإنترنت.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                         textAlign = TextAlign.Center
@@ -307,7 +301,6 @@ fun AuthScreen(
                                 credentialManager = credentialManager,
                                 onAuthSuccess = {
                                     isLoading = false
-                                    AuthSessionStore(context).setGuestMode(false)
                                     onAuthSuccess()
                                 },
                                 onAuthError = { msg ->
@@ -344,34 +337,6 @@ fun AuthScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            errorMessage = null
-                            AuthSessionStore(context).setGuestMode(true)
-                            onGuestModeClick()
-                        },
-                        enabled = !isLoading,
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("guest_sign_in_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PersonOutline,
-                            contentDescription = null,
-                            tint = GlassWhite,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.size(8.dp))
-                        Text(
-                            text = "الدخول كضيف (بدون حساب)",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = GlassWhite
-                        )
                     }
 
                     errorMessage?.let { err ->

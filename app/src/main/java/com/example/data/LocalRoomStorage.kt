@@ -138,7 +138,7 @@ class LocalRadioRepository(context: Context) {
         }
         val code = generateLocalCode()
         val cleanName = roomName.trim().ifBlank { "غرفة محلية" }.take(60)
-        val safeName = creatorName.trim().ifBlank { "ضيف" }.take(40)
+        val safeName = creatorName.trim().ifBlank { "صديق" }.take(40)
         val entity = LocalRoomEntity(
             id = code,
             ownerId = uid,
@@ -234,7 +234,7 @@ class LocalRadioRepository(context: Context) {
             LocalChatMessageEntity(
                 roomId = roomId,
                 senderUid = uid,
-                senderName = senderName.ifBlank { "ضيف" },
+                senderName = senderName.ifBlank { "صديق" },
                 text = clean,
                 createdAtMs = System.currentTimeMillis()
             )

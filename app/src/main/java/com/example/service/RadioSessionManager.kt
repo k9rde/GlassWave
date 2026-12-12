@@ -39,7 +39,6 @@ import java.io.File
 data class RadioSessionState(
     val currentUserId: String = "",
     val currentUserEmail: String = "",
-    val isGuest: Boolean = false,
     val mode: RadioMode = RadioMode.PUSH_TO_TALK,
     val isPttPressed: Boolean = false,
     val isTransmitting: Boolean = false,
@@ -111,7 +110,7 @@ object RadioSessionManager {
     private var lastHandledPingAt: Long = 0L
 
     private fun isLocalOnlySession(): Boolean {
-        return localState.value.isGuest || repository == null
+        return repository == null
     }
 
     @Synchronized
@@ -123,18 +122,11 @@ object RadioSessionManager {
         }
         val firebaseReady = FirebaseSafety.ensureFirebaseInitialized(ctx)
         val user = if (firebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null
-        val isGuestSession = userIdOverride == FirebaseSafety.GUEST_UID || (user == null && com.example.data.AuthSessionStore(ctx).isGuestMode())
-        if (firebaseReady && !isGuestSession && repository == null) {
+        if (firebaseReady && repository == null) {
             repository = CloudRadioRepository.createIfAvailable(ctx)
-        } else if (isGuestSession) {
-            repository = null
         }
 
-        val uid = when {
-            isGuestSession -> FirebaseSafety.GUEST_UID
-            !userIdOverride.isNullOrBlank() -> userIdOverride
-            else -> user?.uid.orEmpty()
-        }
+        val uid = if (!userIdOverride.isNullOrBlank()) userIdOverride else user?.uid.orEmpty()
         if (uid.isBlank()) return
 
         if (localState.value.currentUserId == uid && settingsStore != null) {
@@ -148,7 +140,7 @@ object RadioSessionManager {
 
         val store = UserSettingsStore(ctx, uid)
         settingsStore = store
-        val defaultName = if (isGuestSession) "ضيف" else (user?.displayName ?: "صديق")
+        val defaultName = user?.displayName ?: "صديق"
         val initialSettings = store.load(defaultName = defaultName)
         val initialMode = RadioMode.entries.firstOrNull {
             it.name == initialSettings.savedRadioMode
@@ -162,8 +154,7 @@ object RadioSessionManager {
 
         localState.value = RadioSessionState(
             currentUserId = uid,
-            currentUserEmail = if (isGuestSession) "" else (user?.email ?: ""),
-            isGuest = isGuestSession || !firebaseReady,
+            currentUserEmail = user?.email ?: "",
             mode = initialMode,
             rogerBeepEnabled = initialSettings.rogerBeepEnabled,
             settings = initialSettings,
@@ -188,41 +179,6 @@ object RadioSessionManager {
         }
         backfillAvatarThumbnailIfNeeded(initialSettings)
         observeRooms()
-    }
-
-    suspend fun migrateGuestToGoogleAccount(context: Context, googleUid: String) {
-        val ctx = context.applicationContext
-        val guestStore = UserSettingsStore(ctx, FirebaseSafety.GUEST_UID)
-        val guestSettings = guestStore.load(defaultName = "ضيف")
-        val googleStore = UserSettingsStore(ctx, googleUid)
-        val googleUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-        val migratedName = if (guestSettings.displayName != "ضيف" && guestSettings.displayName.isNotBlank()) {
-            guestSettings.displayName
-        } else {
-            googleUser?.displayName?.takeIf { it.isNotBlank() } ?: "صديق"
-        }
-        googleStore.save(guestSettings.copy(displayName = migratedName))
-
-        val localRepo = localRepository ?: LocalRadioRepository(ctx).also { localRepository = it }
-        val cloudRepo = CloudRadioRepository.createIfAvailable(ctx)
-        if (cloudRepo != null) {
-            val localRooms = localRepo.getAllLocalRoomsSnapshot()
-            for (room in localRooms) {
-                cloudRepo.createRoom(
-                    roomName = room.roomName,
-                    passcode = room.roomPasscode,
-                    creatorName = migratedName,
-                    creatorStatus = guestSettings.memberStatus,
-                    creatorAvatar = guestSettings.avatarThumbBase64
-                )
-            }
-            if (localRooms.isNotEmpty()) {
-                localRepo.clearAllLocalRooms()
-            }
-        }
-        com.example.data.AuthSessionStore(ctx).setGuestMode(false)
-        shutdownCurrentSession(ctx)
-        ensureInitialized(ctx, googleUid)
     }
 
     fun shouldStayAliveInBackground(): Boolean {
@@ -507,7 +463,7 @@ object RadioSessionManager {
         val room = localState.value.activeRoom ?: return
         audioEngine.playPingSiren()
         if (isLocalOnlySession()) {
-            val sender = localState.value.settings.displayName.ifBlank { "ضيف" }
+            val sender = localState.value.settings.displayName.ifBlank { "صديق" }
             localState.update { it.copy(pingBannerMessage = "نداء عاجل من $sender!") }
             sessionScope.launch {
                 delay(3500L)

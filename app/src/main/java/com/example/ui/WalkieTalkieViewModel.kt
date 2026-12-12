@@ -63,7 +63,6 @@ data class WalkieTalkieUiState(
     val settings: UserSettings = UserSettings(),
     val currentUserId: String = "",
     val currentUserEmail: String = "",
-    val isGuest: Boolean = false,
     val availableUpdate: AppUpdateInfo? = null,
     val showUpdateDialog: Boolean = false,
     val isCheckingUpdate: Boolean = false,
@@ -117,7 +116,6 @@ class WalkieTalkieViewModel(
             settings = session.settings,
             currentUserId = session.currentUserId,
             currentUserEmail = session.currentUserEmail,
-            isGuest = session.isGuest,
             availableUpdate = overlay.availableUpdate,
             showUpdateDialog = overlay.showUpdateDialog,
             isCheckingUpdate = overlay.isCheckingUpdate,
@@ -142,8 +140,7 @@ class WalkieTalkieViewModel(
             mode = RadioSessionManager.state.value.mode,
             settings = RadioSessionManager.state.value.settings,
             currentUserId = RadioSessionManager.state.value.currentUserId,
-            currentUserEmail = RadioSessionManager.state.value.currentUserEmail,
-            isGuest = RadioSessionManager.state.value.isGuest
+            currentUserEmail = RadioSessionManager.state.value.currentUserEmail
         )
     )
 
@@ -326,13 +323,6 @@ class WalkieTalkieViewModel(
                     )
                 }
             }
-        }
-    }
-
-    fun linkGuestToGoogleAccount(context: Context, googleUid: String, onDone: () -> Unit = {}) {
-        viewModelScope.launch {
-            RadioSessionManager.migrateGuestToGoogleAccount(context, googleUid)
-            onDone()
         }
     }
 

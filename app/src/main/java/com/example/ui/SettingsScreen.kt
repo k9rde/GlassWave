@@ -46,7 +46,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headset
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NoiseControlOff
@@ -78,7 +77,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,9 +100,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import com.example.BuildConfig
-import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.AvatarEditorDialog
 import com.example.ui.components.LiquidAuroraBackground
 import com.example.ui.components.LiquidGlassSurface
@@ -133,9 +129,6 @@ fun SettingsScreen(
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember { CredentialManager.create(context) }
-    var isLinkingAccount by remember { mutableStateOf(false) }
     var nameInput by remember(state.settings.displayName) {
         mutableStateOf(state.settings.displayName)
     }
@@ -969,53 +962,7 @@ fun SettingsScreen(
 
             // 5. Account Control (Above Developer Contact)
             SettingsSectionCard(title = "إدارة الحساب", accentColor = RubyCrimson) {
-                if (state.isGuest) {
-                    Text(
-                        text = "أنت تستخدم الوضع المحلي كضيف — يمكنك ربط حساب Google في أي وقت لنقل إعداداتك وغرفك المحلية.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-                    Button(
-                        onClick = {
-                            isLinkingAccount = true
-                            onGoogleSignInClicked(
-                                context = context,
-                                credentialManager = credentialManager,
-                                onAuthSuccess = { googleUid ->
-                                    viewModel.linkGuestToGoogleAccount(context, googleUid) {
-                                        isLinkingAccount = false
-                                        Toast.makeText(context, "تم ربط حساب Google ونقل بياناتك بنجاح", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                onAuthError = { msg ->
-                                    isLinkingAccount = false
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                },
-                                scope = scope,
-                                onAuthCancelled = {
-                                    isLinkingAccount = false
-                                }
-                            )
-                        },
-                        enabled = !isLinkingAccount,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = LiquidCyan,
-                            contentColor = ObsidianDeep
-                        ),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("link_google_account_button")
-                    ) {
-                        Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.size(8.dp))
-                        Text(
-                            text = if (isLinkingAccount) "جاري ربط الحساب..." else "ربط حساب Google ونقل البيانات",
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                } else if (state.currentUserEmail.isNotBlank()) {
+                if (state.currentUserEmail.isNotBlank()) {
                     Text(
                         text = "الحساب المسجّل: ${state.currentUserEmail}",
                         style = MaterialTheme.typography.bodyMedium,

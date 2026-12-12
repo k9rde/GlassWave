@@ -8,8 +8,6 @@ import com.google.firebase.FirebaseApp
 
 object FirebaseSafety {
 
-    const val GUEST_UID = "guest_local"
-
     fun ensureFirebaseInitialized(context: Context): Boolean {
         val appCtx = context.applicationContext
         return try {
@@ -56,22 +54,5 @@ tailrec fun Context.findActivity(): Activity? {
         is Activity -> this
         is ContextWrapper -> baseContext.findActivity()
         else -> null
-    }
-}
-
-class AuthSessionStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(
-        "glasswave_auth_session",
-        Context.MODE_PRIVATE
-    )
-
-    fun isGuestMode(): Boolean = prefs.getBoolean(KEY_IS_GUEST, false)
-
-    fun setGuestMode(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_IS_GUEST, enabled).apply()
-    }
-
-    companion object {
-        private const val KEY_IS_GUEST = "is_guest_mode"
     }
 }
