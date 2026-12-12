@@ -23,3 +23,4 @@ enum class GlassThemeOption(
 }
 
 val LocalGlassAccent = compositionLocalOf { GlassThemeOption.CYAN }
+val LocalGlassOpacity = compositionLocalOf { 0.75f }

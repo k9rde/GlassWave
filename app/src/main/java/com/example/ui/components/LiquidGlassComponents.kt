@@ -59,6 +59,7 @@ import com.example.ui.theme.ElectricSapphire
 import com.example.ui.theme.GlassWhite
 import com.example.ui.theme.LiquidCyan
 import com.example.ui.theme.LocalGlassAccent
+import com.example.ui.theme.LocalGlassOpacity
 import com.example.ui.theme.LuminousEmerald
 import com.example.ui.theme.MintGlow
 import com.example.ui.theme.ObsidianDeep
@@ -158,19 +159,22 @@ fun LiquidGlassSurface(
     borderAlpha: Float = 0.28f,
     content: @Composable () -> Unit
 ) {
+    val opacityScale = LocalGlassOpacity.current.coerceIn(0.25f, 1.0f)
+    val scaledTint = (tintAlpha * (0.45f + opacityScale * 0.9f)).coerceIn(0.03f, 0.55f)
+    val scaledBorder = (borderAlpha * (0.5f + opacityScale * 0.75f)).coerceIn(0.12f, 0.95f)
     val bgBrush = Brush.linearGradient(
         colors = listOf(
-            accentColor.copy(alpha = tintAlpha + 0.06f),
-            GlassWhite.copy(alpha = tintAlpha * 0.55f),
-            accentColor.copy(alpha = tintAlpha * 0.35f)
+            accentColor.copy(alpha = (scaledTint + 0.05f).coerceAtMost(0.65f)),
+            GlassWhite.copy(alpha = (scaledTint * 0.55f).coerceAtMost(0.45f)),
+            accentColor.copy(alpha = (scaledTint * 0.35f).coerceAtMost(0.40f))
         )
     )
     val rimBrush = Brush.linearGradient(
         colors = listOf(
-            GlassWhite.copy(alpha = borderAlpha + 0.18f),
-            accentColor.copy(alpha = borderAlpha),
-            GlassWhite.copy(alpha = 0.05f),
-            accentColor.copy(alpha = borderAlpha * 0.75f)
+            GlassWhite.copy(alpha = (scaledBorder + 0.16f).coerceAtMost(0.95f)),
+            accentColor.copy(alpha = scaledBorder),
+            GlassWhite.copy(alpha = 0.05f * opacityScale),
+            accentColor.copy(alpha = scaledBorder * 0.75f)
         )
     )
 
@@ -203,6 +207,7 @@ fun LuxuryGlassIconBadge(
         animationSpec = tween(250),
         label = "badge_tint"
     )
+    val opacityScale = LocalGlassOpacity.current.coerceIn(0.25f, 1.0f)
     val shape = RoundedCornerShape(16.dp)
     val baseModifier = modifier
         .size(size)
@@ -211,13 +216,13 @@ fun LuxuryGlassIconBadge(
             Brush.linearGradient(
                 colors = if (isActive) {
                     listOf(
-                        accentColor.copy(alpha = 0.34f),
-                        accentColor.copy(alpha = 0.12f)
+                        accentColor.copy(alpha = (0.34f * (0.5f + opacityScale * 0.65f)).coerceAtMost(0.65f)),
+                        accentColor.copy(alpha = (0.12f * (0.5f + opacityScale * 0.65f)).coerceAtMost(0.35f))
                     )
                 } else {
                     listOf(
-                        GlassWhite.copy(alpha = 0.15f),
-                        GlassWhite.copy(alpha = 0.04f)
+                        GlassWhite.copy(alpha = 0.15f * opacityScale),
+                        GlassWhite.copy(alpha = 0.04f * opacityScale)
                     )
                 }
             )
@@ -226,8 +231,8 @@ fun LuxuryGlassIconBadge(
             width = 1.dp,
             brush = Brush.linearGradient(
                 colors = listOf(
-                    GlassWhite.copy(alpha = if (isActive) 0.6f else 0.32f),
-                    accentColor.copy(alpha = if (isActive) 0.45f else 0.08f)
+                    GlassWhite.copy(alpha = (if (isActive) 0.6f else 0.32f) * (0.55f + opacityScale * 0.55f).coerceAtMost(1f)),
+                    accentColor.copy(alpha = (if (isActive) 0.45f else 0.08f) * opacityScale)
                 )
             ),
             shape = shape

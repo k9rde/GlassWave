@@ -116,6 +116,7 @@ import com.example.audio.AudioOutputRoute
 import com.example.data.CloudRoom
 import com.example.ui.components.ActivityStatsDialog
 import com.example.ui.components.GlassModeControlButton
+import com.example.ui.components.InAppUpdateModal
 import com.example.ui.components.LiquidAuroraBackground
 import com.example.ui.components.LiquidGlassPttOrb
 import com.example.ui.components.LiquidGlassSurface
@@ -130,6 +131,7 @@ import com.example.ui.theme.GlassWhite
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LiquidCyan
 import com.example.ui.theme.LocalGlassAccent
+import com.example.ui.theme.LocalGlassOpacity
 import com.example.ui.theme.LuminousEmerald
 import com.example.ui.theme.ObsidianDeep
 import com.example.ui.theme.ObsidianSurface
@@ -261,7 +263,10 @@ fun WalkieTalkieScreen(
         }
     }
 
-    CompositionLocalProvider(LocalGlassAccent provides glassTheme) {
+    CompositionLocalProvider(
+        LocalGlassAccent provides glassTheme,
+        LocalGlassOpacity provides state.settings.glassOpacity
+    ) {
         if (showSettings) {
             SettingsScreen(
                 state = state,
@@ -720,120 +725,17 @@ fun WalkieTalkieScreen(
 
     val updateInfo = state.availableUpdate
     if (state.showUpdateDialog && updateInfo != null) {
-        AlertDialog(
-            onDismissRequest = {
-                if (!state.isDownloadingUpdate) viewModel.dismissUpdateDialog()
-            },
-            properties = DialogProperties(
-                dismissOnBackPress = !state.isDownloadingUpdate,
-                dismissOnClickOutside = !state.isDownloadingUpdate
-            ),
-            containerColor = ObsidianSurface,
-            icon = {
-                Icon(
-                    imageVector = Icons.Rounded.SystemUpdate,
-                    contentDescription = "تحديث جديد",
-                    tint = LiquidCyan,
-                    modifier = Modifier.size(32.dp)
-                )
-            },
-            title = {
-                Text(
-                    text = "يتوفر تحديث جديد (v${updateInfo.latestVersion})",
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "الميزات والإضافات الجديدة:",
-                        color = LiquidCyan,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = updateInfo.updateMessage.ifBlank { "تحسينات جديدة في الأداء والاستقرار." },
-                        color = TextPrimary,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    if (state.isDownloadingUpdate) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            LinearProgressIndicator(
-                                progress = { (state.updateDownloadProgress / 100f).coerceIn(0f, 1f) },
-                                color = LuminousEmerald,
-                                trackColor = GlassWhite.copy(alpha = 0.14f),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "جاري التنزيل داخل التطبيق... ${state.updateDownloadProgress}%",
-                                    color = LiquidCyan,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily
-                                )
-                                if (state.updateDownloadDetail.isNotBlank()) {
-                                    Text(
-                                        text = state.updateDownloadDetail,
-                                        color = TextSecondary,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFontFamily
-                                    )
-                                }
-                            }
-                        }
-                    } else if (state.downloadedUpdateFilePath != null) {
-                        Text(
-                            text = "اكتمل التنزيل (100%) — جاهز للتثبيت!",
-                            color = LuminousEmerald,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    state.updateDownloadError?.let { errMsg ->
-                        Text(
-                            text = errMsg,
-                            color = RubyCrimson,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (state.downloadedUpdateFilePath != null) {
-                            viewModel.installDownloadedUpdate()
-                        } else {
-                            viewModel.startInAppUpdateDownload()
-                        }
-                    },
-                    enabled = !state.isDownloadingUpdate,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = LuminousEmerald,
-                        contentColor = ObsidianDeep
-                    )
-                ) {
-                    Text(
-                        text = when {
-                            state.isDownloadingUpdate -> "جاري التنزيل ${state.updateDownloadProgress}%"
-                            state.downloadedUpdateFilePath != null -> "تثبيت التحديث الآن"
-                            else -> "تنزيل وتثبيت الآن"
-                        },
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            },
-            dismissButton = {
-                if (!state.isDownloadingUpdate) {
-                    TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
-                        Text("لاحقاً", color = TextSecondary)
-                    }
-                }
-            }
+        InAppUpdateModal(
+            update = updateInfo,
+            isDownloading = state.isDownloadingUpdate,
+            downloadProgress = state.updateDownloadProgress,
+            downloadDetail = state.updateDownloadDetail,
+            downloadedFilePath = state.downloadedUpdateFilePath,
+            downloadError = state.updateDownloadError,
+            onStartDownload = { viewModel.startInAppUpdateDownload() },
+            onCancelDownload = { viewModel.cancelUpdateDownload() },
+            onInstallNow = { viewModel.installDownloadedUpdate() },
+            onDismiss = { viewModel.dismissUpdateDialog() }
         )
     }
 

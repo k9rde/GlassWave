@@ -20,6 +20,7 @@ data class UserSettings(
     val volumeKeyPttEnabled: Boolean = true,
     val backgroundListeningEnabled: Boolean = true,
     val floatingBubbleEnabled: Boolean = false,
+    val autoCheckUpdatesEnabled: Boolean = true,
     val autoMuteSeconds: Int = 0,
     val micGain: Float = 1.2f,
     val savedRadioMode: String = "PUSH_TO_TALK",
@@ -54,6 +55,7 @@ class UserSettingsStore(context: Context, userId: String) {
             volumeKeyPttEnabled = prefs.getBoolean(KEY_VOLUME_PTT, true),
             backgroundListeningEnabled = prefs.getBoolean(KEY_BG_LISTEN, true),
             floatingBubbleEnabled = prefs.getBoolean(KEY_FLOATING_BUBBLE, false),
+            autoCheckUpdatesEnabled = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
             autoMuteSeconds = prefs.getInt(KEY_AUTO_MUTE_SEC, 0),
             micGain = prefs.getFloat(KEY_MIC_GAIN, 1.2f).coerceIn(1.0f, 2.0f),
             savedRadioMode = prefs.getString(KEY_RADIO_MODE, "PUSH_TO_TALK") ?: "PUSH_TO_TALK",
@@ -81,6 +83,7 @@ class UserSettingsStore(context: Context, userId: String) {
             .putBoolean(KEY_VOLUME_PTT, settings.volumeKeyPttEnabled)
             .putBoolean(KEY_BG_LISTEN, settings.backgroundListeningEnabled)
             .putBoolean(KEY_FLOATING_BUBBLE, settings.floatingBubbleEnabled)
+            .putBoolean(KEY_AUTO_CHECK_UPDATES, settings.autoCheckUpdatesEnabled)
             .putInt(KEY_AUTO_MUTE_SEC, settings.autoMuteSeconds)
             .putFloat(KEY_MIC_GAIN, settings.micGain.coerceIn(1.0f, 2.0f))
             .putString(KEY_RADIO_MODE, settings.savedRadioMode)
@@ -107,6 +110,7 @@ class UserSettingsStore(context: Context, userId: String) {
         private const val KEY_VOLUME_PTT = "volume_key_ptt"
         private const val KEY_BG_LISTEN = "background_listening"
         private const val KEY_FLOATING_BUBBLE = "floating_bubble"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         private const val KEY_AUTO_MUTE_SEC = "auto_mute_sec"
         private const val KEY_MIC_GAIN = "mic_gain"
         private const val KEY_RADIO_MODE = "radio_mode"

@@ -7,6 +7,8 @@ import com.example.audio.AudioRouteHelper
 import com.example.audio.WalkieTalkieAudioEngine
 import com.example.data.CloudRadioRepository
 import com.example.data.CloudRoom
+import com.example.data.FirebaseSafety
+import com.example.data.LocalRadioRepository
 import com.example.data.LocationHelper
 import com.example.data.RoomChatMessage
 import com.example.data.UserSettings
@@ -37,6 +39,7 @@ import java.io.File
 data class RadioSessionState(
     val currentUserId: String = "",
     val currentUserEmail: String = "",
+    val isGuest: Boolean = false,
     val mode: RadioMode = RadioMode.PUSH_TO_TALK,
     val isPttPressed: Boolean = false,
     val isTransmitting: Boolean = false,
@@ -93,6 +96,7 @@ object RadioSessionManager {
 
     private var appContext: Context? = null
     private var repository: CloudRadioRepository? = null
+    private var localRepository: LocalRadioRepository? = null
     private var settingsStore: UserSettingsStore? = null
 
     private var roomsJob: Job? = null
@@ -106,16 +110,31 @@ object RadioSessionManager {
     private val lastReceivedChunks = ArrayDeque<String>()
     private var lastHandledPingAt: Long = 0L
 
+    private fun isLocalOnlySession(): Boolean {
+        return localState.value.isGuest || repository == null
+    }
+
     @Synchronized
     fun ensureInitialized(context: Context, userIdOverride: String? = null) {
         val ctx = context.applicationContext
         appContext = ctx
-        if (repository == null) {
-            repository = CloudRadioRepository(ctx)
+        if (localRepository == null) {
+            localRepository = LocalRadioRepository(ctx)
+        }
+        val firebaseReady = FirebaseSafety.ensureFirebaseInitialized(ctx)
+        val user = if (firebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        val isGuestSession = userIdOverride == FirebaseSafety.GUEST_UID || (user == null && com.example.data.AuthSessionStore(ctx).isGuestMode())
+        if (firebaseReady && !isGuestSession && repository == null) {
+            repository = CloudRadioRepository.createIfAvailable(ctx)
+        } else if (isGuestSession) {
+            repository = null
         }
 
-        val user = Firebase.auth.currentUser
-        val uid = userIdOverride?.takeIf { it.isNotBlank() } ?: user?.uid.orEmpty()
+        val uid = when {
+            isGuestSession -> FirebaseSafety.GUEST_UID
+            !userIdOverride.isNullOrBlank() -> userIdOverride
+            else -> user?.uid.orEmpty()
+        }
         if (uid.isBlank()) return
 
         if (localState.value.currentUserId == uid && settingsStore != null) {
@@ -129,7 +148,8 @@ object RadioSessionManager {
 
         val store = UserSettingsStore(ctx, uid)
         settingsStore = store
-        val initialSettings = store.load(defaultName = user?.displayName ?: "صديق")
+        val defaultName = if (isGuestSession) "ضيف" else (user?.displayName ?: "صديق")
+        val initialSettings = store.load(defaultName = defaultName)
         val initialMode = RadioMode.entries.firstOrNull {
             it.name == initialSettings.savedRadioMode
         } ?: RadioMode.PUSH_TO_TALK
@@ -142,7 +162,8 @@ object RadioSessionManager {
 
         localState.value = RadioSessionState(
             currentUserId = uid,
-            currentUserEmail = user?.email ?: "",
+            currentUserEmail = if (isGuestSession) "" else (user?.email ?: ""),
+            isGuest = isGuestSession || !firebaseReady,
             mode = initialMode,
             rogerBeepEnabled = initialSettings.rogerBeepEnabled,
             settings = initialSettings,
@@ -169,6 +190,41 @@ object RadioSessionManager {
         observeRooms()
     }
 
+    suspend fun migrateGuestToGoogleAccount(context: Context, googleUid: String) {
+        val ctx = context.applicationContext
+        val guestStore = UserSettingsStore(ctx, FirebaseSafety.GUEST_UID)
+        val guestSettings = guestStore.load(defaultName = "ضيف")
+        val googleStore = UserSettingsStore(ctx, googleUid)
+        val googleUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        val migratedName = if (guestSettings.displayName != "ضيف" && guestSettings.displayName.isNotBlank()) {
+            guestSettings.displayName
+        } else {
+            googleUser?.displayName?.takeIf { it.isNotBlank() } ?: "صديق"
+        }
+        googleStore.save(guestSettings.copy(displayName = migratedName))
+
+        val localRepo = localRepository ?: LocalRadioRepository(ctx).also { localRepository = it }
+        val cloudRepo = CloudRadioRepository.createIfAvailable(ctx)
+        if (cloudRepo != null) {
+            val localRooms = localRepo.getAllLocalRoomsSnapshot()
+            for (room in localRooms) {
+                cloudRepo.createRoom(
+                    roomName = room.roomName,
+                    passcode = room.roomPasscode,
+                    creatorName = migratedName,
+                    creatorStatus = guestSettings.memberStatus,
+                    creatorAvatar = guestSettings.avatarThumbBase64
+                )
+            }
+            if (localRooms.isNotEmpty()) {
+                localRepo.clearAllLocalRooms()
+            }
+        }
+        com.example.data.AuthSessionStore(ctx).setGuestMode(false)
+        shutdownCurrentSession(ctx)
+        ensureInitialized(ctx, googleUid)
+    }
+
     fun shouldStayAliveInBackground(): Boolean {
         val s = localState.value
         return s.currentUserId.isNotBlank() &&
@@ -192,7 +248,11 @@ object RadioSessionManager {
                         if (thumb.isNotBlank()) {
                             updateSettings { it.copy(avatarThumbBase64 = thumb) }
                             localState.value.activeRoom?.let { room ->
-                                repository?.updateMemberAvatar(room, thumb)
+                                if (isLocalOnlySession()) {
+                                    localRepository?.updateAvatar(room.id, thumb)
+                                } else {
+                                    repository?.updateMemberAvatar(room, thumb)
+                                }
                             }
                         }
                     }
@@ -221,44 +281,56 @@ object RadioSessionManager {
     }
 
     private fun observeRooms() {
-        val repo = repository ?: return
         if (localState.value.mode == RadioMode.ALWAYS_OFF) return
+        val localMode = isLocalOnlySession()
+        val repo = if (localMode) null else repository
+        val localRepo = localRepository
+        if (repo == null && localRepo == null) return
+
         roomsJob?.cancel()
         roomsJob = sessionScope.launch {
-            repo.observeMyRooms()
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val root = firestoreError ?: error
-                    localState.update {
-                        it.copy(errorMessage = toArabicErrorMessage(root, "تعذر الاتصال بالغرف السحابية"))
-                    }
+            val flow = if (localMode && localRepo != null) {
+                localRepo.observeMyRooms(localState.value.currentUserId)
+            } else {
+                repo!!.observeMyRooms()
+            }
+            flow.catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val root = firestoreError ?: error
+                localState.update {
+                    it.copy(errorMessage = toArabicErrorMessage(root, "تعذر الاتصال بالغرف السحابية"))
                 }
-                .collect { rooms ->
-                    if (localState.value.mode == RadioMode.ALWAYS_OFF) return@collect
-                    val currentActiveId = localState.value.activeRoom?.id
-                    val matched = rooms.firstOrNull { it.id == currentActiveId } ?: rooms.firstOrNull()
-                    localState.update { it.copy(myRooms = rooms, errorMessage = null) }
-                    if (matched != null && matched.id != currentActiveId) {
-                        selectRoom(matched)
-                    } else if (matched == null && currentActiveId != null) {
-                        stopAllTransmission()
-                        roomDetailJob?.cancel()
-                        packetsJob?.cancel()
-                        chatJob?.cancel()
-                        localState.update { it.copy(activeRoom = null) }
-                        syncBackgroundService(null)
-                        syncHardwarePttBridge()
-                    }
+            }.collect { rooms ->
+                if (localState.value.mode == RadioMode.ALWAYS_OFF) return@collect
+                val currentActiveId = localState.value.activeRoom?.id
+                val matched = rooms.firstOrNull { it.id == currentActiveId } ?: rooms.firstOrNull()
+                localState.update { it.copy(myRooms = rooms, errorMessage = null) }
+                if (matched != null && matched.id != currentActiveId) {
+                    selectRoom(matched)
+                } else if (matched == null && currentActiveId != null) {
+                    stopAllTransmission()
+                    roomDetailJob?.cancel()
+                    packetsJob?.cancel()
+                    chatJob?.cancel()
+                    localState.update { it.copy(activeRoom = null) }
+                    syncBackgroundService(null)
+                    syncHardwarePttBridge()
                 }
+            }
         }
     }
 
     fun selectRoom(room: CloudRoom) {
         if (localState.value.mode == RadioMode.ALWAYS_OFF) return
-        if (localState.value.activeRoom?.id == room.id && packetsJob?.isActive == true) {
+        val alreadyWatching = if (isLocalOnlySession()) {
+            roomDetailJob?.isActive == true
+        } else {
+            packetsJob?.isActive == true
+        }
+        if (localState.value.activeRoom?.id == room.id && alreadyWatching) {
             syncBackgroundService(room)
             return
         }
@@ -281,7 +353,11 @@ object RadioSessionManager {
         val thumb = localState.value.settings.avatarThumbBase64
         if (thumb.isNotBlank() && room.memberAvatars[uid] != thumb) {
             sessionScope.launch {
-                repository?.updateMemberAvatar(room, thumb)
+                if (isLocalOnlySession()) {
+                    localRepository?.updateAvatar(room.id, thumb)
+                } else {
+                    repository?.updateMemberAvatar(room, thumb)
+                }
             }
         }
         if (localState.value.mode == RadioMode.ALWAYS_ON && localState.value.hasMicPermission) {
@@ -290,16 +366,37 @@ object RadioSessionManager {
     }
 
     private fun attachRoomListeners(roomId: String) {
-        val repo = repository ?: return
         val uid = localState.value.currentUserId
+        val localMode = isLocalOnlySession()
+        val repo = if (localMode) null else repository
+        val localRepo = localRepository
+        if (repo == null && localRepo == null) return
+
         roomDetailJob?.cancel()
         packetsJob?.cancel()
         chatJob?.cancel()
         playedPacketIds.clear()
         initialPacketsLoaded = false
 
+        if (localMode && localRepo != null) {
+            roomDetailJob = sessionScope.launch {
+                localRepo.observeRoom(roomId, uid).collect { updatedRoom ->
+                    if (updatedRoom != null && localState.value.mode != RadioMode.ALWAYS_OFF) {
+                        localState.update { it.copy(activeRoom = updatedRoom) }
+                    }
+                }
+            }
+            chatJob = sessionScope.launch {
+                localRepo.observeChatMessages(roomId).collect { messages ->
+                    localState.update { it.copy(chatMessages = messages) }
+                }
+            }
+            return
+        }
+
+        val cloudRepo = repo ?: return
         roomDetailJob = sessionScope.launch {
-            repo.observeRoom(roomId)
+            cloudRepo.observeRoom(roomId)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -333,7 +430,7 @@ object RadioSessionManager {
         }
 
         packetsJob = sessionScope.launch {
-            repo.observeVoicePackets(roomId)
+            cloudRepo.observeVoicePackets(roomId)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -382,7 +479,7 @@ object RadioSessionManager {
         }
 
         chatJob = sessionScope.launch {
-            repo.observeChatMessages(roomId)
+            cloudRepo.observeChatMessages(roomId)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -409,6 +506,15 @@ object RadioSessionManager {
     fun sendPing() {
         val room = localState.value.activeRoom ?: return
         audioEngine.playPingSiren()
+        if (isLocalOnlySession()) {
+            val sender = localState.value.settings.displayName.ifBlank { "ضيف" }
+            localState.update { it.copy(pingBannerMessage = "نداء عاجل من $sender!") }
+            sessionScope.launch {
+                delay(3500L)
+                localState.update { it.copy(pingBannerMessage = null) }
+            }
+            return
+        }
         sessionScope.launch {
             repository?.sendPing(room.id, localState.value.settings.displayName)
         }
@@ -416,6 +522,7 @@ object RadioSessionManager {
 
     fun toggleMuteMember(targetUid: String) {
         val room = localState.value.activeRoom ?: return
+        if (isLocalOnlySession()) return
         sessionScope.launch {
             repository?.toggleMuteMember(room, targetUid)
         }
@@ -423,6 +530,7 @@ object RadioSessionManager {
 
     fun kickMember(targetUid: String) {
         val room = localState.value.activeRoom ?: return
+        if (isLocalOnlySession()) return
         sessionScope.launch {
             repository?.kickMember(room, targetUid)
         }
@@ -431,24 +539,37 @@ object RadioSessionManager {
     fun updateRoomPasscode(newPasscode: String) {
         val room = localState.value.activeRoom ?: return
         sessionScope.launch {
-            repository?.updateRoomPasscode(room, newPasscode)
-                ?.onFailure { err ->
-                    localState.update {
-                        it.copy(errorMessage = toArabicErrorMessage(err, "تعذر تحديث رمز الدخول"))
-                    }
+            val result = if (isLocalOnlySession()) {
+                localRepository?.updatePasscode(room.id, newPasscode)
+            } else {
+                repository?.updateRoomPasscode(room, newPasscode)
+            }
+            result?.onFailure { err ->
+                localState.update {
+                    it.copy(errorMessage = toArabicErrorMessage(err, "تعذر تحديث رمز الدخول"))
                 }
+            }
         }
     }
 
     fun sendChatMessage(text: String) {
         val room = localState.value.activeRoom ?: return
         sessionScope.launch {
-            repository?.sendChatMessage(
-                roomId = room.id,
-                memberUids = room.memberUids,
-                text = text,
-                senderName = localState.value.settings.displayName
-            )
+            if (isLocalOnlySession()) {
+                localRepository?.sendChatMessage(
+                    roomId = room.id,
+                    uid = localState.value.currentUserId,
+                    senderName = localState.value.settings.displayName,
+                    text = text
+                )
+            } else {
+                repository?.sendChatMessage(
+                    roomId = room.id,
+                    memberUids = room.memberUids,
+                    text = text,
+                    senderName = localState.value.settings.displayName
+                )
+            }
         }
     }
 
@@ -478,7 +599,11 @@ object RadioSessionManager {
         updateSettings { it.copy(memberStatus = clean) }
         val room = localState.value.activeRoom ?: return
         sessionScope.launch {
-            repository?.updateMemberStatus(room, clean)
+            if (isLocalOnlySession()) {
+                localRepository?.updateStatus(room.id, clean)
+            } else {
+                repository?.updateMemberStatus(room, clean)
+            }
         }
     }
 
@@ -486,12 +611,16 @@ object RadioSessionManager {
         val room = localState.value.activeRoom ?: return
         if (room.ownerId != localState.value.currentUserId) return
         sessionScope.launch {
-            repository?.setChannelLock(room, !room.channelLockEnabled)
-                ?.onFailure { err ->
-                    localState.update {
-                        it.copy(errorMessage = toArabicErrorMessage(err, "تعذر تغيير حالة قفل البث"))
+            if (isLocalOnlySession()) {
+                localRepository?.toggleChannelLock(room.id, !room.channelLockEnabled)
+            } else {
+                repository?.setChannelLock(room, !room.channelLockEnabled)
+                    ?.onFailure { err ->
+                        localState.update {
+                            it.copy(errorMessage = toArabicErrorMessage(err, "تعذر تغيير حالة قفل البث"))
+                        }
                     }
-                }
+            }
         }
     }
 
@@ -507,12 +636,22 @@ object RadioSessionManager {
             if (link == null) {
                 onResult(false, "تعذر تحديد الموقع الحالي، تأكد من تفعيل GPS")
             } else {
-                repository?.sendChatMessage(
-                    roomId = room.id,
-                    memberUids = room.memberUids,
-                    text = "موقعي الحالي:\n$link",
-                    senderName = localState.value.settings.displayName
-                )
+                val msgText = "موقعي الحالي:\n$link"
+                if (isLocalOnlySession()) {
+                    localRepository?.sendChatMessage(
+                        roomId = room.id,
+                        uid = localState.value.currentUserId,
+                        senderName = localState.value.settings.displayName,
+                        text = msgText
+                    )
+                } else {
+                    repository?.sendChatMessage(
+                        roomId = room.id,
+                        memberUids = room.memberUids,
+                        text = msgText,
+                        senderName = localState.value.settings.displayName
+                    )
+                }
                 onResult(true, "تم إرسال موقعك في دردشة الغرفة")
             }
         }
@@ -541,25 +680,46 @@ object RadioSessionManager {
         val active = localState.value.activeRoom
         if (active != null && thumbBase64.isNotBlank()) {
             sessionScope.launch {
-                repository?.updateMemberAvatar(active, thumbBase64)
+                if (isLocalOnlySession()) {
+                    localRepository?.updateAvatar(active.id, thumbBase64)
+                } else {
+                    repository?.updateMemberAvatar(active, thumbBase64)
+                }
             }
         }
     }
 
     fun createRoom(roomName: String, passcode: String) {
-        val repo = repository ?: return
         if (localState.value.mode == RadioMode.ALWAYS_OFF) {
             exitAlwaysOff(RadioMode.PUSH_TO_TALK)
         }
         sessionScope.launch {
             localState.update { it.copy(isBusy = true, errorMessage = null) }
-            repo.createRoom(
-                roomName = roomName,
-                passcode = passcode,
-                creatorName = localState.value.settings.displayName,
-                creatorStatus = localState.value.settings.memberStatus,
-                creatorAvatar = localState.value.settings.avatarThumbBase64
-            )
+            val result = if (isLocalOnlySession()) {
+                localRepository?.createLocalRoom(
+                    uid = localState.value.currentUserId,
+                    roomName = roomName,
+                    passcode = passcode,
+                    creatorName = localState.value.settings.displayName,
+                    creatorStatus = localState.value.settings.memberStatus,
+                    creatorAvatar = localState.value.settings.avatarThumbBase64
+                )
+            } else {
+                repository?.createRoom(
+                    roomName = roomName,
+                    passcode = passcode,
+                    creatorName = localState.value.settings.displayName,
+                    creatorStatus = localState.value.settings.memberStatus,
+                    creatorAvatar = localState.value.settings.avatarThumbBase64
+                )
+            }
+            if (result == null) {
+                localState.update {
+                    it.copy(isBusy = false, errorMessage = "تعذر الوصول لخدمة الغرف")
+                }
+                return@launch
+            }
+            result
                 .onSuccess { room ->
                     localState.update { it.copy(isBusy = false) }
                     selectRoom(room)
@@ -568,7 +728,7 @@ object RadioSessionManager {
                     localState.update {
                         it.copy(
                             isBusy = false,
-                            errorMessage = toArabicErrorMessage(err, "تعذر إنشاء الغرفة السحابية")
+                            errorMessage = toArabicErrorMessage(err, "تعذر إنشاء الغرفة")
                         )
                     }
                 }
@@ -576,19 +736,36 @@ object RadioSessionManager {
     }
 
     fun joinRoomByCode(code: String, passcode: String) {
-        val repo = repository ?: return
         if (localState.value.mode == RadioMode.ALWAYS_OFF) {
             exitAlwaysOff(RadioMode.PUSH_TO_TALK)
         }
         sessionScope.launch {
             localState.update { it.copy(isBusy = true, errorMessage = null) }
-            repo.joinRoomByCode(
-                rawCode = code,
-                passcode = passcode,
-                memberName = localState.value.settings.displayName,
-                memberStatus = localState.value.settings.memberStatus,
-                memberAvatar = localState.value.settings.avatarThumbBase64
-            )
+            val result = if (isLocalOnlySession()) {
+                localRepository?.joinLocalRoom(
+                    uid = localState.value.currentUserId,
+                    rawCode = code,
+                    passcode = passcode,
+                    memberName = localState.value.settings.displayName,
+                    memberStatus = localState.value.settings.memberStatus,
+                    memberAvatar = localState.value.settings.avatarThumbBase64
+                )
+            } else {
+                repository?.joinRoomByCode(
+                    rawCode = code,
+                    passcode = passcode,
+                    memberName = localState.value.settings.displayName,
+                    memberStatus = localState.value.settings.memberStatus,
+                    memberAvatar = localState.value.settings.avatarThumbBase64
+                )
+            }
+            if (result == null) {
+                localState.update {
+                    it.copy(isBusy = false, errorMessage = "تعذر الوصول لخدمة الغرف")
+                }
+                return@launch
+            }
+            result
                 .onSuccess { room ->
                     localState.update { it.copy(isBusy = false) }
                     selectRoom(room)
@@ -609,6 +786,16 @@ object RadioSessionManager {
         sessionScope.launch {
             stopAllTransmission()
             localState.update { it.copy(isBusy = true, errorMessage = null) }
+            if (isLocalOnlySession()) {
+                localRepository?.deleteRoom(room.id)
+                roomDetailJob?.cancel()
+                packetsJob?.cancel()
+                chatJob?.cancel()
+                localState.update { it.copy(isBusy = false, activeRoom = null) }
+                syncBackgroundService(null)
+                syncHardwarePttBridge()
+                return@launch
+            }
             repository?.leaveRoom(room)
                 ?.onSuccess {
                     roomDetailJob?.cancel()
@@ -635,6 +822,16 @@ object RadioSessionManager {
         sessionScope.launch {
             stopAllTransmission()
             localState.update { it.copy(isBusy = true, errorMessage = null) }
+            if (isLocalOnlySession()) {
+                localRepository?.deleteRoom(room.id)
+                roomDetailJob?.cancel()
+                packetsJob?.cancel()
+                chatJob?.cancel()
+                localState.update { it.copy(isBusy = false, activeRoom = null) }
+                syncBackgroundService(null)
+                syncHardwarePttBridge()
+                return@launch
+            }
             repository?.deleteRoom(room.id)
                 ?.onSuccess {
                     roomDetailJob?.cancel()
@@ -684,7 +881,11 @@ object RadioSessionManager {
             val active = localState.value.activeRoom
             if (active != null && localState.value.mode != RadioMode.ALWAYS_OFF) {
                 sessionScope.launch {
-                    repository?.updateMemberDisplayName(active, updated.displayName)
+                    if (isLocalOnlySession()) {
+                        localRepository?.updateDisplayName(active.id, updated.displayName)
+                    } else {
+                        repository?.updateMemberDisplayName(active, updated.displayName)
+                    }
                 }
             }
         }
@@ -837,8 +1038,10 @@ object RadioSessionManager {
 
         txStartedAtMs = System.currentTimeMillis()
         val speakerName = localState.value.settings.displayName
-        sessionScope.launch {
-            repository?.updateActiveSpeaker(room.id, speaking = true, speakerName = speakerName)
+        if (!isLocalOnlySession()) {
+            sessionScope.launch {
+                repository?.updateActiveSpeaker(room.id, speaking = true, speakerName = speakerName)
+            }
         }
 
         autoMuteJob?.cancel()
@@ -862,14 +1065,16 @@ object RadioSessionManager {
             playTone = localState.value.rogerBeepEnabled,
             onChunkEncoded = { audioBase64 ->
                 val active = localState.value.activeRoom ?: return@startTransmitting
-                sessionScope.launch {
-                    repository?.sendVoicePacket(
-                        roomId = active.id,
-                        memberUids = active.memberUids,
-                        audioBase64 = audioBase64,
-                        speakerName = localState.value.settings.displayName,
-                        channel = 1
-                    )
+                if (!isLocalOnlySession()) {
+                    sessionScope.launch {
+                        repository?.sendVoicePacket(
+                            roomId = active.id,
+                            memberUids = active.memberUids,
+                            audioBase64 = audioBase64,
+                            speakerName = localState.value.settings.displayName,
+                            channel = 1
+                        )
+                    }
                 }
             }
         )
@@ -893,11 +1098,15 @@ object RadioSessionManager {
             }
             if (room != null) {
                 sessionScope.launch {
-                    repository?.incrementMemberTxCount(room)
+                    if (isLocalOnlySession()) {
+                        localRepository?.incrementTxCount(room.id)
+                    } else {
+                        repository?.incrementMemberTxCount(room)
+                    }
                 }
             }
         }
-        if (room != null) {
+        if (room != null && !isLocalOnlySession()) {
             sessionScope.launch {
                 repository?.updateActiveSpeaker(room.id, speaking = false)
             }

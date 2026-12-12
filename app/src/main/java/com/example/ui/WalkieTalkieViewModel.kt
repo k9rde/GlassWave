@@ -1,18 +1,22 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Context
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.audio.AudioOutputRoute
-import com.example.data.ApkInstallResult
+import com.example.data.ApkInstallOutcome
 import com.example.data.AppUpdateChecker
 import com.example.data.AppUpdateInfo
 import com.example.data.CloudRoom
 import com.example.data.RoomChatMessage
 import com.example.data.UserSettings
 import com.example.service.RadioSessionManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +25,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Locale
 
 enum class RadioMode {
     PUSH_TO_TALK,
@@ -58,6 +63,7 @@ data class WalkieTalkieUiState(
     val settings: UserSettings = UserSettings(),
     val currentUserId: String = "",
     val currentUserEmail: String = "",
+    val isGuest: Boolean = false,
     val availableUpdate: AppUpdateInfo? = null,
     val showUpdateDialog: Boolean = false,
     val isCheckingUpdate: Boolean = false,
@@ -82,10 +88,13 @@ class WalkieTalkieViewModel(
 ) : AndroidViewModel(application) {
 
     private val overlayState = MutableStateFlow(UiLocalOverlayState())
+    private var updateDownloadJob: Job? = null
 
     init {
         RadioSessionManager.ensureInitialized(application, currentUserId)
-        checkForUpdates(manual = false)
+        if (RadioSessionManager.state.value.settings.autoCheckUpdatesEnabled) {
+            checkForUpdates(manual = false)
+        }
     }
 
     val uiState: StateFlow<WalkieTalkieUiState> = combine(
@@ -108,6 +117,7 @@ class WalkieTalkieViewModel(
             settings = session.settings,
             currentUserId = session.currentUserId,
             currentUserEmail = session.currentUserEmail,
+            isGuest = session.isGuest,
             availableUpdate = overlay.availableUpdate,
             showUpdateDialog = overlay.showUpdateDialog,
             isCheckingUpdate = overlay.isCheckingUpdate,
@@ -132,7 +142,8 @@ class WalkieTalkieViewModel(
             mode = RadioSessionManager.state.value.mode,
             settings = RadioSessionManager.state.value.settings,
             currentUserId = RadioSessionManager.state.value.currentUserId,
-            currentUserEmail = RadioSessionManager.state.value.currentUserEmail
+            currentUserEmail = RadioSessionManager.state.value.currentUserEmail,
+            isGuest = RadioSessionManager.state.value.isGuest
         )
     )
 
@@ -156,8 +167,8 @@ class WalkieTalkieViewModel(
                             downloadedUpdateFilePath = if (versionChanged) null else it.downloadedUpdateFilePath,
                             updateDownloadError = null,
                             updateCheckMessage = when {
-                                info.isUpdateAvailable -> "يتوفر تحديث جديد (${info.latestVersion})!"
-                                manual -> "أنت تستخدم أحدث إصدار (${info.latestVersion})"
+                                info.isUpdateAvailable -> "يتوفر تحديث جديد (v${info.latestVersion})!"
+                                manual -> "أنت تستخدم أحدث إصدار (v${info.latestVersion})"
                                 else -> null
                             }
                         )
@@ -175,7 +186,15 @@ class WalkieTalkieViewModel(
     }
 
     fun dismissUpdateDialog() {
-        overlayState.update { it.copy(showUpdateDialog = false) }
+        if (!overlayState.value.isDownloadingUpdate) {
+            overlayState.update { it.copy(showUpdateDialog = false) }
+        }
+    }
+
+    fun openUpdateModalIfAvailable() {
+        if (overlayState.value.availableUpdate != null) {
+            overlayState.update { it.copy(showUpdateDialog = true) }
+        }
     }
 
     fun startInAppUpdateDownload() {
@@ -188,12 +207,18 @@ class WalkieTalkieViewModel(
             return
         }
 
-        viewModelScope.launch {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            val totalHintText = if (update.apkSizeMb > 0.0) {
+                String.format(Locale.US, "تم تنزيل 0.0 MB | الحجم الكلي: %.1f MB", update.apkSizeMb)
+            } else {
+                "جاري تهيئة التنزيل…"
+            }
             overlayState.update {
                 it.copy(
                     isDownloadingUpdate = true,
                     updateDownloadProgress = 0,
-                    updateDownloadDetail = "جاري بدء التنزيل…",
+                    updateDownloadDetail = totalHintText,
                     updateDownloadError = null,
                     pendingInstallAfterPermission = false
                 )
@@ -202,12 +227,16 @@ class WalkieTalkieViewModel(
                 context = getApplication(),
                 url = update.downloadUrl,
                 onProgress = { progress ->
-                    val downloadedMb = progress.downloadedBytes / (1024f * 1024f)
-                    val detail = if (progress.totalBytes > 0) {
-                        val totalMb = progress.totalBytes / (1024f * 1024f)
-                        String.format("%.1f / %.1f MB", downloadedMb, totalMb)
+                    val downloadedMb = progress.downloadedBytes / (1024.0 * 1024.0)
+                    val totalMb = when {
+                        progress.totalBytes > 0 -> progress.totalBytes / (1024.0 * 1024.0)
+                        update.apkSizeMb > 0.0 -> update.apkSizeMb
+                        else -> 0.0
+                    }
+                    val detail = if (totalMb > 0.0) {
+                        String.format(Locale.US, "تم تنزيل %.1f MB | الحجم الكلي: %.1f MB", downloadedMb, totalMb)
                     } else {
-                        String.format("%.1f MB", downloadedMb)
+                        String.format(Locale.US, "تم تنزيل %.1f MB", downloadedMb)
                     }
                     overlayState.update {
                         it.copy(
@@ -218,10 +247,12 @@ class WalkieTalkieViewModel(
                 }
             )
                 .onSuccess { file ->
+                    val sizeMb = file.length() / (1024.0 * 1024.0)
                     overlayState.update {
                         it.copy(
                             isDownloadingUpdate = false,
                             updateDownloadProgress = 100,
+                            updateDownloadDetail = String.format(Locale.US, "تم تنزيل %.1f MB | الحجم الكلي: %.1f MB", sizeMb, sizeMb),
                             downloadedUpdateFilePath = file.absolutePath,
                             updateDownloadError = null
                         )
@@ -229,6 +260,7 @@ class WalkieTalkieViewModel(
                     installDownloadedUpdate()
                 }
                 .onFailure { err ->
+                    if (err is CancellationException) throw err
                     overlayState.update {
                         it.copy(
                             isDownloadingUpdate = false,
@@ -239,11 +271,24 @@ class WalkieTalkieViewModel(
         }
     }
 
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        overlayState.update {
+            it.copy(
+                isDownloadingUpdate = false,
+                updateDownloadProgress = 0,
+                updateDownloadDetail = "",
+                updateDownloadError = null
+            )
+        }
+    }
+
     fun onAppResumed() {
         val state = overlayState.value
         if (state.pendingInstallAfterPermission && state.downloadedUpdateFilePath != null) {
             val ctx = getApplication<Application>()
-            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
                 ctx.packageManager.canRequestPackageInstalls()
             ) {
                 overlayState.update { it.copy(pendingInstallAfterPermission = false) }
@@ -255,8 +300,8 @@ class WalkieTalkieViewModel(
     fun installDownloadedUpdate() {
         val path = overlayState.value.downloadedUpdateFilePath ?: return
         val file = File(path)
-        when (AppUpdateChecker.installApk(getApplication(), file)) {
-            ApkInstallResult.LAUNCHED_INSTALLER -> {
+        when (val outcome = AppUpdateChecker.installApk(getApplication(), file)) {
+            is ApkInstallOutcome.LaunchedInstaller -> {
                 overlayState.update {
                     it.copy(
                         pendingInstallAfterPermission = false,
@@ -264,23 +309,30 @@ class WalkieTalkieViewModel(
                     )
                 }
             }
-            ApkInstallResult.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+            is ApkInstallOutcome.NeedsUnknownSourcesPermission -> {
                 overlayState.update {
                     it.copy(
                         pendingInstallAfterPermission = true,
-                        updateDownloadError = "قم بتفعيل «السماح من هذا المصدر» وسيطلب التثبيت تلقائياً عند الرجوع"
+                        updateDownloadError = "قم بتفعيل «السماح من هذا المصدر» وسيبدأ التثبيت تلقائياً عند العودة"
                     )
                 }
             }
-            ApkInstallResult.FAILED -> {
+            is ApkInstallOutcome.Failed -> {
                 overlayState.update {
                     it.copy(
                         downloadedUpdateFilePath = null,
                         pendingInstallAfterPermission = false,
-                        updateDownloadError = "تعذر فتح المثبّت، يرجى إعادة التنزيل"
+                        updateDownloadError = outcome.reason
                     )
                 }
             }
+        }
+    }
+
+    fun linkGuestToGoogleAccount(context: Context, googleUid: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            RadioSessionManager.migrateGuestToGoogleAccount(context, googleUid)
+            onDone()
         }
     }
 

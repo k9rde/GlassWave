@@ -13,7 +13,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -24,8 +23,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.AuthSessionStore
+import com.example.data.FirebaseSafety
 import com.example.service.RadioSessionManager
 import com.example.ui.HardwarePttBridge
 import com.example.ui.WalkieTalkieScreen
@@ -105,7 +107,15 @@ private fun AppContent(maxRefreshRate: Int) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val firebaseAvailable = remember { FirebaseSafety.ensureFirebaseInitialized(context) }
+    val authStore = remember { AuthSessionStore(context) }
+
+    var currentUser by remember {
+        mutableStateOf(
+            if (firebaseAvailable) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        )
+    }
+    var isGuestMode by remember { mutableStateOf(authStore.isGuestMode()) }
 
     val requiredPermissions = remember {
         buildList {
@@ -128,24 +138,48 @@ private fun AppContent(maxRefreshRate: Int) {
         }
     }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    DisposableEffect(firebaseAvailable) {
+        if (!firebaseAvailable) {
+            onDispose { }
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                currentUser = auth.currentUser
+                if (auth.currentUser != null) {
+                    authStore.setGuestMode(false)
+                    isGuestMode = false
+                }
+            }
+            Firebase.auth.addAuthStateListener(listener)
+            onDispose { Firebase.auth.removeAuthStateListener(listener) }
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    if (currentUser == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+    val activeUid = when {
+        currentUser != null -> currentUser!!.uid
+        isGuestMode -> FirebaseSafety.GUEST_UID
+        else -> null
+    }
+
+    if (activeUid == null) {
+        AuthScreen(
+            onAuthSuccess = {
+                isGuestMode = false
+                if (firebaseAvailable) {
+                    currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                }
+            },
+            onGuestModeClick = {
+                authStore.setGuestMode(true)
+                isGuestMode = true
+            }
+        )
     } else {
-        val uid = currentUser!!.uid
-        key(uid) {
+        key(activeUid) {
             val vm: WalkieTalkieViewModel = viewModel(
-                key = uid,
+                key = activeUid,
                 factory = WalkieTalkieViewModel.Factory(
                     application = context.applicationContext as Application,
-                    currentUserId = uid
+                    currentUserId = activeUid
                 )
             )
             LaunchedEffect(maxRefreshRate) {
@@ -155,7 +189,15 @@ private fun AppContent(maxRefreshRate: Int) {
                 viewModel = vm,
                 onSignOutClick = {
                     RadioSessionManager.shutdownCurrentSession(context)
-                    signOut(credentialManager = credentialManager, scope = scope)
+                    isGuestMode = false
+                    signOut(
+                        context = context,
+                        credentialManager = credentialManager,
+                        scope = scope,
+                        onSignOutComplete = {
+                            currentUser = null
+                        }
+                    )
                 }
             )
         }

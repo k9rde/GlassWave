@@ -12,13 +12,13 @@
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=JetBrains+Mono:wght@600&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg-deep: #050814;
-      --bg-mid: #0b1226;
-      --cyan: #38bdf8;
-      --sapphire: #3b82f6;
-      --emerald: #10b981;
-      --text-primary: #f8fafc;
-      --text-secondary: #94a3b8;
+      --bg-deep: #050B16;
+      --bg-mid: #091B2C;
+      --cyan: #38BDF8;
+      --teal: #2DD4BF;
+      --emerald: #10B981;
+      --text-primary: #F8FAFC;
+      --text-secondary: #94A3B8;
     }
 
     * {
@@ -29,9 +29,10 @@
 
     body {
       font-family: 'Cairo', system-ui, -apple-system, sans-serif;
-      background: radial-gradient(circle at 20% 20%, rgba(59, 130, 246, 0.25), transparent 45%),
-                  radial-gradient(circle at 80% 80%, rgba(16, 185, 129, 0.22), transparent 45%),
-                  linear-gradient(180deg, var(--bg-deep), var(--bg-mid), var(--bg-deep));
+      background:
+        radial-gradient(circle at 18% 18%, rgba(56, 189, 248, 0.22), transparent 46%),
+        radial-gradient(circle at 82% 82%, rgba(45, 212, 191, 0.18), transparent 46%),
+        linear-gradient(160deg, var(--bg-deep) 0%, var(--bg-mid) 55%, var(--bg-deep) 100%);
       color: var(--text-primary);
       min-height: 100vh;
       display: flex;
@@ -44,27 +45,34 @@
       width: 100%;
       max-width: 480px;
       padding: 30px 24px;
-      border-radius: 32px;
-      background: linear-gradient(135deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.04));
-      border: 1.2px solid rgba(255, 255, 255, 0.26);
+      border-radius: 28px;
+      background: linear-gradient(145deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.03));
+      border: 1.2px solid rgba(255, 255, 255, 0.22);
       backdrop-filter: blur(26px);
       -webkit-backdrop-filter: blur(26px);
-      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.32);
       text-align: center;
     }
 
     .app-badge {
-      width: 82px;
-      height: 82px;
+      width: 88px;
+      height: 88px;
       margin: 0 auto 16px;
       border-radius: 24px;
-      background: linear-gradient(135deg, rgba(56, 189, 248, 0.36), rgba(59, 130, 246, 0.14));
-      border: 1.5px solid rgba(255, 255, 255, 0.45);
+      overflow: hidden;
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.32), rgba(45, 212, 191, 0.14));
+      border: 1.5px solid rgba(255, 255, 255, 0.42);
       display: flex;
       align-items: center;
       justify-content: center;
-      box-shadow: 0 12px 32px rgba(56, 189, 248, 0.28);
-      font-size: 36px;
+      box-shadow: 0 12px 32px rgba(56, 189, 248, 0.26);
+    }
+
+    .app-badge img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
     }
 
     h1 {
@@ -77,7 +85,7 @@
     .subtitle {
       color: var(--text-secondary);
       font-size: 0.96rem;
-      line-height: 1.6;
+      line-height: 1.65;
       margin-bottom: 20px;
     }
 
@@ -111,19 +119,20 @@
       gap: 10px;
       width: 100%;
       padding: 16px 20px;
-      border-radius: 20px;
+      border-radius: 999px;
       text-decoration: none;
-      font-size: 1.08rem;
+      font-size: 1.06rem;
       font-weight: 800;
-      color: var(--bg-deep);
-      background: linear-gradient(135deg, var(--cyan), #7dd3fc);
-      box-shadow: 0 12px 30px rgba(56, 189, 248, 0.38);
+      color: #04101B;
+      background: linear-gradient(135deg, var(--cyan), var(--teal));
+      box-shadow: 0 12px 32px rgba(56, 189, 248, 0.36);
       transition: transform 0.2s ease, box-shadow 0.2s ease;
+      will-change: transform;
     }
 
     .download-btn:hover {
       transform: translateY(-2px);
-      box-shadow: 0 16px 36px rgba(56, 189, 248, 0.5);
+      box-shadow: 0 16px 38px rgba(45, 212, 191, 0.45);
     }
 
     .features {
@@ -134,23 +143,26 @@
     }
 
     .feature {
-      padding: 12px 14px;
-      border-radius: 16px;
+      padding: 13px 15px;
+      border-radius: 18px;
       background: rgba(255, 255, 255, 0.05);
       border: 1px solid rgba(255, 255, 255, 0.12);
       font-size: 0.9rem;
+      line-height: 1.55;
       color: var(--text-secondary);
     }
 
     .feature strong {
+      display: block;
       color: var(--text-primary);
+      margin-bottom: 2px;
     }
 
     .footer {
       margin-top: 18px;
-      font-size: 0.78rem;
+      font-size: 0.8rem;
       color: var(--text-secondary);
-      opacity: 0.8;
+      opacity: 0.85;
     }
 
     .social-section {
@@ -165,8 +177,8 @@
 
     .social-title {
       font-size: 0.92rem;
-      color: var(--text-secondary);
-      font-weight: 600;
+      color: var(--cyan);
+      font-weight: 700;
     }
 
     .social-icons {
@@ -180,26 +192,18 @@
       position: relative;
       width: 62px;
       height: 62px;
-      border-radius: 22px;
+      border-radius: 20px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       text-decoration: none;
-      background: linear-gradient(145deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.05));
-      border: 1.3px solid rgba(255, 255, 255, 0.36);
+      background: linear-gradient(145deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.05));
+      border: 1.3px solid rgba(255, 255, 255, 0.34);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
-      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.4), inset 0 1.5px 1px rgba(255, 255, 255, 0.5);
-      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease;
-    }
-
-    .glass-icon-link::before {
-      content: "";
-      position: absolute;
-      inset: 2px;
-      border-radius: 19px;
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.24), transparent 55%);
-      pointer-events: none;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.4), inset 0 1.5px 1px rgba(255, 255, 255, 0.45);
+      transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+      will-change: transform;
     }
 
     .glass-icon-link svg {
@@ -210,62 +214,69 @@
     }
 
     .glass-icon-link.ig {
-      box-shadow: 0 10px 28px rgba(225, 48, 108, 0.28), inset 0 1.5px 1px rgba(255, 255, 255, 0.5);
+      border-color: rgba(244, 114, 182, 0.45);
+      box-shadow: 0 10px 28px rgba(225, 48, 108, 0.28), inset 0 1.5px 1px rgba(255, 255, 255, 0.45);
     }
 
     .glass-icon-link.ig:hover {
-      transform: translateY(-3px) scale(1.06);
-      border-color: rgba(244, 114, 182, 0.8);
-      box-shadow: 0 14px 36px rgba(225, 48, 108, 0.48), inset 0 1.5px 1px rgba(255, 255, 255, 0.65);
+      transform: translateY(-3px) scale(1.05);
+      border-color: rgba(244, 114, 182, 0.85);
+      box-shadow: 0 14px 36px rgba(225, 48, 108, 0.48);
     }
 
     .glass-icon-link.wa {
-      box-shadow: 0 10px 28px rgba(37, 211, 102, 0.28), inset 0 1.5px 1px rgba(255, 255, 255, 0.5);
+      border-color: rgba(52, 211, 153, 0.45);
+      box-shadow: 0 10px 28px rgba(37, 211, 102, 0.28), inset 0 1.5px 1px rgba(255, 255, 255, 0.45);
     }
 
     .glass-icon-link.wa:hover {
-      transform: translateY(-3px) scale(1.06);
-      border-color: rgba(52, 211, 153, 0.8);
-      box-shadow: 0 14px 36px rgba(37, 211, 102, 0.48), inset 0 1.5px 1px rgba(255, 255, 255, 0.65);
+      transform: translateY(-3px) scale(1.05);
+      border-color: rgba(52, 211, 153, 0.85);
+      box-shadow: 0 14px 36px rgba(37, 211, 102, 0.48);
     }
   </style>
 </head>
 <body>
   <main class="glass-card">
-    <div class="app-badge" aria-hidden="true">🎙️</div>
+    <div class="app-badge">
+      <img src="./logo.jpg" alt="GlassWave" />
+    </div>
     <h1>GlassWave</h1>
     <p class="subtitle">
-      تطبيق ووكي توكي سحابي فوري بتصميم زجاجي فاخر (Liquid Glass) — تحدّث مع أصدقائك مباشرة من أي مكان وعلى أي شبكة.
+      تطبيق ووكي توكي سحابي فوري بتصميم Dark Liquid Glass — تحدّث مع أصدقائك مباشرة من أي مكان وعلى أي شبكة وبقاء دائم بالخلفية.
     </p>
 
     <div class="pills">
       <span class="pill mono">120Hz Smooth</span>
       <span class="pill">بث سحابي فوري</span>
-      <span class="pill">تشغيل دائم &bull; إغلاق دائم</span>
+      <span class="pill" id="size-pill">30.0 MB</span>
     </div>
 
-    <a class="download-btn" href="./glasswave.apk?v=3.0.5" download="glasswave.apk">
+    <a id="download-link" class="download-btn" href="./glasswave.apk?v=3.0.6" download="glasswave.apk">
       <span>تحميل التطبيق للأندرويد (APK)</span>
     </a>
 
     <section class="features">
       <div class="feature">
-        <strong>الضغط للتحدث (Push-to-Talk):</strong> زر زجاجي فوري يتفاعل مع صوتك بموجات حية.
+        <strong>الضغط للتحدث والتشغيل الدائم</strong>
+        زر زجاجي فوري يتفاعل مع صوتك بموجات حيّة، مع بقاء الاتصال في الخلفية حتى عند إغلاق التطبيق من التطبيقات المفتوحة، وينقطع فقط عند الضغط على «إغلاق دائم».
       </div>
       <div class="feature">
-        <strong>غرف خاصة ورمز QR:</strong> أنشئ غرفتك بكلمة مرور وتحدّث مباشرة عبر قناة موحدة وامسح QR للانضمام الفوري.
+        <strong>غرف محمية بكلمة مرور ورمز QR</strong>
+        أنشئ غرفتك الخاصة برمز دخول، وامسح رمز QR للانضمام الفوري مع قناة صوتية داخلية موحّدة ودردشة نصية ومشاركة الموقع.
       </div>
       <div class="feature">
-        <strong>مزايا احترافية متكاملة:</strong> عزل الضوضاء، 5 ثيمات زجاجية، فقاعة عائمة، ومشاركة الموقع الفوري.
+        <strong>صوت نقي وتحديثات حيّة داخل التطبيق</strong>
+        عزل الضوضاء الذكي، فلتر الراديو، 5 ثيمات زجاجية، فقاعة عائمة، مع فحص وتنزيل وتثبيت التحديثات مباشرة من داخل التطبيق.
       </div>
     </section>
 
-    <p class="footer">الإصدار <span id="version-label">3.0.5</span> &bull; Android 7.0+ &bull; GlassWave</p>
+    <p class="footer">الإصدار <span id="version-label">3.0.6</span> &bull; GlassWave &bull; Android 7.0+</p>
 
     <section class="social-section" aria-label="للتواصل مع المطور">
       <p class="social-title">للتواصل مع المطور</p>
       <div class="social-icons">
-        <a class="glass-icon-link ig" href="https://www.instagram.com/0nusn/" target="_blank" rel="noopener noreferrer" aria-label="إنستغرام">
+        <a class="glass-icon-link ig" href="https://instagram.com/0nusn" target="_blank" rel="noopener noreferrer" aria-label="إنستغرام">
           <svg viewBox="0 0 32 32" aria-hidden="true">
             <defs>
               <linearGradient id="igGrad" x1="0%" y1="100%" x2="100%" y2="0%">
@@ -299,11 +310,18 @@
   </main>
 
   <script>
-    fetch("./status.json?t=" + Date.now(), { cache: "no-store" })
+    fetch("./version.json?t=" + Date.now(), { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data && data.latestVersion) {
-          document.getElementById("version-label").textContent = data.latestVersion;
+        if (!data) return;
+        const ver = data.versionName || data.latestVersion;
+        if (ver) {
+          document.getElementById("version-label").textContent = ver;
+          const link = document.getElementById("download-link");
+          if (link) link.href = "./glasswave.apk?v=" + encodeURIComponent(ver);
+        }
+        if (data.apkSizeMb) {
+          document.getElementById("size-pill").textContent = data.apkSizeMb + " MB";
         }
       })
       .catch(() => {});

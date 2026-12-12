@@ -39,12 +39,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headset
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NoiseControlOff
@@ -64,6 +66,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -71,9 +74,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,10 +97,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import com.example.BuildConfig
+import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.AvatarEditorDialog
 import com.example.ui.components.LiquidAuroraBackground
 import com.example.ui.components.LiquidGlassSurface
@@ -124,6 +133,9 @@ fun SettingsScreen(
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember { CredentialManager.create(context) }
+    var isLinkingAccount by remember { mutableStateOf(false) }
     var nameInput by remember(state.settings.displayName) {
         mutableStateOf(state.settings.displayName)
     }
@@ -420,7 +432,7 @@ fun SettingsScreen(
                             tint = LiquidCyan,
                             modifier = Modifier.size(20.dp)
                         )
-                        Text("شفافية الأيقونات", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                        Text("شفافية الزجاج السائل", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
                         text = "${(state.settings.glassOpacity * 100).roundToInt()}%",
@@ -834,6 +846,15 @@ fun SettingsScreen(
                         )
                     }
                 }
+                SettingsToggleRow(
+                    icon = Icons.Rounded.AutoMode,
+                    title = "الفحص التلقائي للتحديثات",
+                    subtitle = "التحقق تلقائياً عند فتح التطبيق",
+                    checked = state.settings.autoCheckUpdatesEnabled,
+                    onCheckedChange = { checked ->
+                        viewModel.updateSettings { it.copy(autoCheckUpdatesEnabled = checked) }
+                    }
+                )
                 if (state.updateCheckMessage != null) {
                     Text(
                         text = state.updateCheckMessage,
@@ -851,10 +872,11 @@ fun SettingsScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(48.dp)
                         .testTag("check_updates_button")
                 ) {
                     Text(
-                        text = if (state.isCheckingUpdate) "جاري الفحص..." else "فحص التحديثات الآن",
+                        text = if (state.isCheckingUpdate) "جاري الفحص..." else "التحقق من التحديثات",
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -902,100 +924,98 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
+                    if (state.isDownloadingUpdate) {
+                        OutlinedButton(
+                            onClick = { viewModel.cancelUpdateDownload() },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_cancel_download_button")
+                        ) {
+                            Text("إلغاء التنزيل", color = RubyCrimson, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                if (state.downloadedUpdateFilePath != null) {
+                                    viewModel.installDownloadedUpdate()
+                                } else {
+                                    viewModel.openUpdateModalIfAvailable()
+                                    viewModel.startInAppUpdateDownload()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = LuminousEmerald,
+                                contentColor = ObsidianDeep
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("download_update_button")
+                        ) {
+                            Text(
+                                text = when {
+                                    state.downloadedUpdateFilePath != null -> "تثبيت التحديث الآن (v${update.latestVersion})"
+                                    else -> "تنزيل وتثبيت التحديث (v${update.latestVersion})"
+                                },
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. Account Control (Above Developer Contact)
+            SettingsSectionCard(title = "إدارة الحساب", accentColor = RubyCrimson) {
+                if (state.isGuest) {
+                    Text(
+                        text = "أنت تستخدم الوضع المحلي كضيف — يمكنك ربط حساب Google في أي وقت لنقل إعداداتك وغرفك المحلية.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
                     Button(
                         onClick = {
-                            if (state.downloadedUpdateFilePath != null) {
-                                viewModel.installDownloadedUpdate()
-                            } else {
-                                viewModel.startInAppUpdateDownload()
-                            }
+                            isLinkingAccount = true
+                            onGoogleSignInClicked(
+                                context = context,
+                                credentialManager = credentialManager,
+                                onAuthSuccess = { googleUid ->
+                                    viewModel.linkGuestToGoogleAccount(context, googleUid) {
+                                        isLinkingAccount = false
+                                        Toast.makeText(context, "تم ربط حساب Google ونقل بياناتك بنجاح", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                onAuthError = { msg ->
+                                    isLinkingAccount = false
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                },
+                                scope = scope,
+                                onAuthCancelled = {
+                                    isLinkingAccount = false
+                                }
+                            )
                         },
-                        enabled = !state.isDownloadingUpdate,
+                        enabled = !isLinkingAccount,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = LuminousEmerald,
+                            containerColor = LiquidCyan,
                             contentColor = ObsidianDeep
                         ),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("download_update_button")
+                            .height(48.dp)
+                            .testTag("link_google_account_button")
                     ) {
+                        Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.size(8.dp))
                         Text(
-                            text = when {
-                                state.isDownloadingUpdate -> "جاري التنزيل ${state.updateDownloadProgress}%"
-                                state.downloadedUpdateFilePath != null -> "تثبيت التحديث الآن (v${update.latestVersion})"
-                                else -> "تنزيل وتثبيت التحديث (v${update.latestVersion})"
-                            },
+                            text = if (isLinkingAccount) "جاري ربط الحساب..." else "ربط حساب Google ونقل البيانات",
                             fontWeight = FontWeight.Bold
                         )
                     }
-                }
-            }
-
-            // 5. Developer Contact (Instagram & WhatsApp)
-            SettingsSectionCard(title = "للتواصل مع المطور", accentColor = LiquidCyan) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LiquidGlassSurface(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .testTag("developer_instagram_button")
-                            .clickable {
-                                try {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/0nusn/"))
-                                    )
-                                } catch (_: Exception) {
-                                    Toast.makeText(context, "تعذر فتح إنستغرام", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                        shape = RoundedCornerShape(22.dp),
-                        accentColor = Color(0xFFE1306C),
-                        tintAlpha = 0.22f,
-                        borderAlpha = 0.52f
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            InstagramGlyph(modifier = Modifier.size(38.dp))
-                        }
-                    }
-
-                    LiquidGlassSurface(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .testTag("developer_whatsapp_button")
-                            .clickable {
-                                try {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/9647746088000"))
-                                    )
-                                } catch (_: Exception) {
-                                    Toast.makeText(context, "تعذر فتح واتساب", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                        shape = RoundedCornerShape(22.dp),
-                        accentColor = Color(0xFF25D366),
-                        tintAlpha = 0.22f,
-                        borderAlpha = 0.52f
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            WhatsAppGlyph(modifier = Modifier.size(38.dp))
-                        }
-                    }
-                }
-            }
-
-            // 6. Account Control
-            SettingsSectionCard(title = "إدارة الحساب", accentColor = RubyCrimson) {
-                if (state.currentUserEmail.isNotBlank()) {
+                } else if (state.currentUserEmail.isNotBlank()) {
                     Text(
                         text = "الحساب المسجّل: ${state.currentUserEmail}",
                         style = MaterialTheme.typography.bodyMedium,
@@ -1024,6 +1044,71 @@ fun SettingsScreen(
                     Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.size(8.dp))
                     Text("تسجيل الخروج / تبديل الحساب", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            // 6. Developer Contact at Very Bottom (WhatsApp Left, Instagram Right)
+            SettingsSectionCard(title = "للتواصل مع المطور", accentColor = LiquidCyan) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Left Button: WhatsApp
+                        LiquidGlassSurface(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .testTag("developer_whatsapp_button")
+                                .clickable {
+                                    try {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/9647746088000"))
+                                        )
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "تعذر فتح واتساب", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            shape = RoundedCornerShape(22.dp),
+                            accentColor = Color(0xFF25D366),
+                            tintAlpha = 0.22f,
+                            borderAlpha = 0.56f
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                WhatsAppGlyph(modifier = Modifier.size(38.dp))
+                            }
+                        }
+
+                        // Right Button: Instagram
+                        LiquidGlassSurface(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .testTag("developer_instagram_button")
+                                .clickable {
+                                    try {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://instagram.com/0nusn"))
+                                        )
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "تعذر فتح إنستغرام", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            shape = RoundedCornerShape(22.dp),
+                            accentColor = Color(0xFFE1306C),
+                            tintAlpha = 0.22f,
+                            borderAlpha = 0.56f
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                InstagramGlyph(modifier = Modifier.size(38.dp))
+                            }
+                        }
+                    }
                 }
             }
 

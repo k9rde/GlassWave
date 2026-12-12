@@ -1,4 +1,19 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import groovy.json.JsonSlurper
+
+val versionJsonFile = rootProject.file("docs/version.json")
+@Suppress("UNCHECKED_CAST")
+val versionMetadata = if (versionJsonFile.exists()) {
+  JsonSlurper().parse(versionJsonFile) as Map<String, Any?>
+} else {
+  emptyMap()
+}
+val resolvedVersionCode = System.getenv("VERSION_CODE")?.toIntOrNull()
+  ?: (versionMetadata["versionCode"] as? Number)?.toInt()
+  ?: 1
+val resolvedVersionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
+  ?: (versionMetadata["versionName"] as? String)?.takeIf { it.isNotBlank() }
+  ?: "1.0.0"
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,8 +31,8 @@ android {
     applicationId = "com.example.glasswave"
     minSdk = 24
     targetSdk = 36
-    versionCode = 17
-    versionName = "3.0.5"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

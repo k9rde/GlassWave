@@ -1,7 +1,6 @@
 package com.example.data
 
 import android.content.Context
-import com.example.R
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -21,11 +20,20 @@ import kotlin.random.Random
 
 class CloudRadioRepository(private val db: FirebaseFirestore) {
 
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    companion object {
+        fun createIfAvailable(context: Context): CloudRadioRepository? {
+            if (!FirebaseSafety.ensureFirebaseInitialized(context)) return null
+            return runCatching {
+                val dbId = FirebaseSafety.getFirestoreDatabaseId(context)
+                val firestore = if (!dbId.isNullOrBlank()) {
+                    FirebaseFirestore.getInstance(dbId)
+                } else {
+                    FirebaseFirestore.getInstance()
+                }
+                CloudRadioRepository(firestore)
+            }.getOrNull()
+        }
+    }
 
     private val auth = Firebase.auth
 
