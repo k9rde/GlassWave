@@ -4,6 +4,8 @@ import android.content.Context
 
 data class UserSettings(
     val displayName: String = "",
+    val userEmail: String = "",
+    val lastActiveRoomId: String = "",
     val avatarUri: String? = null,
     val avatarThumbBase64: String = "",
     val glassOpacity: Float = 0.75f,
@@ -39,6 +41,8 @@ class UserSettingsStore(context: Context, userId: String) {
         val savedName = prefs.getString(KEY_DISPLAY_NAME, null)?.takeIf { it.isNotBlank() }
         return UserSettings(
             displayName = savedName ?: defaultName.ifBlank { "صديق" },
+            userEmail = prefs.getString(KEY_USER_EMAIL, "") ?: "",
+            lastActiveRoomId = prefs.getString(KEY_LAST_ACTIVE_ROOM_ID, "") ?: "",
             avatarUri = prefs.getString(KEY_AVATAR_URI, null),
             avatarThumbBase64 = prefs.getString(KEY_AVATAR_THUMB, "") ?: "",
             glassOpacity = prefs.getFloat(KEY_GLASS_OPACITY, 0.75f).coerceIn(0.25f, 1.0f),
@@ -67,6 +71,8 @@ class UserSettingsStore(context: Context, userId: String) {
     fun save(settings: UserSettings) {
         prefs.edit()
             .putString(KEY_DISPLAY_NAME, settings.displayName.trim().take(40))
+            .putString(KEY_USER_EMAIL, settings.userEmail.trim().take(160))
+            .putString(KEY_LAST_ACTIVE_ROOM_ID, settings.lastActiveRoomId.trim().take(32))
             .putString(KEY_AVATAR_URI, settings.avatarUri)
             .putString(KEY_AVATAR_THUMB, settings.avatarThumbBase64)
             .putFloat(KEY_GLASS_OPACITY, settings.glassOpacity.coerceIn(0.25f, 1.0f))
@@ -94,6 +100,8 @@ class UserSettingsStore(context: Context, userId: String) {
 
     companion object {
         private const val KEY_DISPLAY_NAME = "display_name"
+        private const val KEY_USER_EMAIL = "user_email"
+        private const val KEY_LAST_ACTIVE_ROOM_ID = "last_active_room_id"
         private const val KEY_AVATAR_URI = "avatar_uri"
         private const val KEY_AVATAR_THUMB = "avatar_thumb_base64"
         private const val KEY_GLASS_OPACITY = "glass_opacity"

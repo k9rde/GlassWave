@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -59,7 +61,6 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Vibration
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -74,9 +75,11 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -132,7 +135,18 @@ fun SettingsScreen(
     var nameInput by remember(state.settings.displayName) {
         mutableStateOf(state.settings.displayName)
     }
+    val latestNameInput by rememberUpdatedState(nameInput)
+    val latestSavedName by rememberUpdatedState(state.settings.displayName)
     var pendingEditorBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val trimmed = latestNameInput.trim()
+            if (trimmed.isNotBlank() && trimmed != latestSavedName) {
+                viewModel.updateSettings { it.copy(displayName = trimmed) }
+            }
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -147,8 +161,8 @@ fun SettingsScreen(
         }
     }
 
-    val avatarBitmap = remember(state.settings.avatarUri) {
-        state.settings.avatarUri?.let { path ->
+    val avatarBitmap = remember(state.settings.avatarUri, state.settings.avatarThumbBase64) {
+        val fromPath = state.settings.avatarUri?.let { path ->
             try {
                 val file = java.io.File(path)
                 if (file.exists()) {
@@ -161,6 +175,12 @@ fun SettingsScreen(
             } catch (_: Exception) {
                 null
             }
+        }
+        fromPath ?: state.settings.avatarThumbBase64.takeIf { it.isNotBlank() }?.let { b64 ->
+            runCatching {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
         }
     }
 
@@ -320,18 +340,27 @@ fun SettingsScreen(
                         ) {
                             Text("حفظ الملف الشخصي", fontWeight = FontWeight.Bold)
                         }
-                        if (!state.settings.avatarUri.isNullOrBlank()) {
+                        if (!state.settings.avatarUri.isNullOrBlank() || state.settings.avatarThumbBase64.isNotBlank()) {
                             androidx.compose.material3.OutlinedButton(
                                 onClick = {
                                     val path = state.settings.avatarUri
-                                    val existing = runCatching {
-                                        val file = java.io.File(path)
-                                        if (file.exists()) {
-                                            BitmapFactory.decodeFile(file.absolutePath)
-                                        } else {
-                                            loadOrientedBitmap(context, Uri.parse(path), maxDim = 1024)
+                                    val existingFromPath = if (!path.isNullOrBlank()) {
+                                        runCatching {
+                                            val file = java.io.File(path)
+                                            if (file.exists()) {
+                                                BitmapFactory.decodeFile(file.absolutePath)
+                                            } else {
+                                                loadOrientedBitmap(context, Uri.parse(path), maxDim = 1024)
+                                            }
+                                        }.getOrNull()
+                                    } else null
+                                    val existing = existingFromPath
+                                        ?: state.settings.avatarThumbBase64.takeIf { it.isNotBlank() }?.let { b64 ->
+                                            runCatching {
+                                                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                            }.getOrNull()
                                         }
-                                    }.getOrNull()
                                     if (existing != null) {
                                         pendingEditorBitmap = existing
                                     } else {
@@ -674,7 +703,7 @@ fun SettingsScreen(
                     }
                 }
                 SettingsToggleRow(
-                    icon = Icons.Rounded.VolumeUp,
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
                     title = "التحدث بزر الصوت",
                     subtitle = "الضغط المطول على زر رفع/خفض الصوت للتحدث",
                     checked = state.settings.volumeKeyPttEnabled,
@@ -962,13 +991,15 @@ fun SettingsScreen(
 
             // 5. Account Control (Above Developer Contact)
             SettingsSectionCard(title = "إدارة الحساب", accentColor = RubyCrimson) {
-                if (state.currentUserEmail.isNotBlank()) {
-                    Text(
-                        text = "الحساب المسجّل: ${state.currentUserEmail}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextPrimary
-                    )
-                }
+                Text(
+                    text = if (state.currentUserEmail.isNotBlank()) {
+                        "الحساب المسجّل: ${state.currentUserEmail}"
+                    } else {
+                        "الحساب المسجّل: حساب Google متصل"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextPrimary
+                )
                 Text(
                     text = "المعرّف: ${state.currentUserId.take(16)}…",
                     style = MaterialTheme.typography.labelSmall,

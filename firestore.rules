@@ -93,6 +93,48 @@ service cloud.firestore {
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'uid', 'email', 'displayName', 'avatarBase64', 'memberStatus',
+               'glassOpacity', 'glassTheme', 'rogerBeepEnabled', 'rogerBeepStyle',
+               'radioFxEnabled', 'noiseSuppressionEnabled', 'squelchEnabled',
+               'hapticEnabled', 'keepScreenOn', 'volumeKeyPttEnabled',
+               'floatingBubbleEnabled', 'autoCheckUpdatesEnabled', 'autoMuteSeconds',
+               'micGain', 'lastActiveRoomId', 'updatedAt'
+             ]) &&
+             data.uid == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+             (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 14000)) &&
+             (!('memberStatus' in data) || (data.memberStatus is string && data.memberStatus.size() <= 32)) &&
+             (!('glassOpacity' in data) || (data.glassOpacity is number && data.glassOpacity >= 0.25 && data.glassOpacity <= 1.0)) &&
+             (!('glassTheme' in data) || (data.glassTheme is string && data.glassTheme.size() <= 24)) &&
+             (!('rogerBeepEnabled' in data) || data.rogerBeepEnabled is bool) &&
+             (!('rogerBeepStyle' in data) || (data.rogerBeepStyle is string && data.rogerBeepStyle.size() <= 24)) &&
+             (!('radioFxEnabled' in data) || data.radioFxEnabled is bool) &&
+             (!('noiseSuppressionEnabled' in data) || data.noiseSuppressionEnabled is bool) &&
+             (!('squelchEnabled' in data) || data.squelchEnabled is bool) &&
+             (!('hapticEnabled' in data) || data.hapticEnabled is bool) &&
+             (!('keepScreenOn' in data) || data.keepScreenOn is bool) &&
+             (!('volumeKeyPttEnabled' in data) || data.volumeKeyPttEnabled is bool) &&
+             (!('floatingBubbleEnabled' in data) || data.floatingBubbleEnabled is bool) &&
+             (!('autoCheckUpdatesEnabled' in data) || data.autoCheckUpdatesEnabled is bool) &&
+             (!('autoMuteSeconds' in data) || (data.autoMuteSeconds is int && data.autoMuteSeconds >= 0 && data.autoMuteSeconds <= 600)) &&
+             (!('micGain' in data) || (data.micGain is number && data.micGain >= 1.0 && data.micGain <= 2.5)) &&
+             (!('lastActiveRoomId' in data) || (data.lastActiveRoomId is string && data.lastActiveRoomId.size() <= 32)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
+      allow create, update: if isSignedIn() &&
+                               request.auth.uid == userId &&
+                               isValidId(userId) &&
+                               isValidUserProfile(incoming(), userId);
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
+    }
+
     match /rooms/{roomId} {
       // Allow get by exact roomId so friends with the room code can join
       allow get: if isSignedIn() && isValidId(roomId);

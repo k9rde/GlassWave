@@ -52,3 +52,29 @@ data class RoomChatMessage(
     val memberUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class CloudUserProfile(
+    @DocumentId val uid: String = "",
+    val email: String = "",
+    val displayName: String = "",
+    val avatarBase64: String = "",
+    val memberStatus: String = "متاح",
+    val glassOpacity: Float = 0.75f,
+    val glassTheme: String = "CYAN",
+    val rogerBeepEnabled: Boolean = true,
+    val rogerBeepStyle: String = "CLASSIC",
+    val radioFxEnabled: Boolean = false,
+    val noiseSuppressionEnabled: Boolean = true,
+    val squelchEnabled: Boolean = true,
+    val hapticEnabled: Boolean = true,
+    val keepScreenOn: Boolean = true,
+    val volumeKeyPttEnabled: Boolean = true,
+    val floatingBubbleEnabled: Boolean = false,
+    val autoCheckUpdatesEnabled: Boolean = true,
+    val autoMuteSeconds: Int = 0,
+    val micGain: Float = 1.2f,
+    val lastActiveRoomId: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)

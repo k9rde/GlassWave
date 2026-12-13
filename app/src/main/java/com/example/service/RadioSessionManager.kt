@@ -2,6 +2,7 @@ package com.example.service
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.util.Base64
 import com.example.audio.AudioOutputRoute
 import com.example.audio.AudioRouteHelper
 import com.example.audio.WalkieTalkieAudioEngine
@@ -18,6 +19,7 @@ import com.example.ui.HardwarePttBridge
 import com.example.ui.RadioMode
 import com.example.ui.components.encodeAvatarThumbnailBase64
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 data class RadioSessionState(
@@ -61,9 +64,7 @@ data class RadioSessionState(
 
 /**
  * Process-wide singleton managing active room Firestore listeners, live audio engine,
- * and background persistence across Activity destruction / Recent-Apps swipe-away.
- * Everything stays connected in background until the user explicitly activates ALWAYS_OFF ("إغلاق دائم")
- * or signs out.
+ * cloud profile sync, and background persistence across Activity destruction.
  */
 object RadioSessionManager {
 
@@ -103,18 +104,41 @@ object RadioSessionManager {
     private var packetsJob: Job? = null
     private var chatJob: Job? = null
     private var autoMuteJob: Job? = null
+    private var profileSyncJob: Job? = null
     private var txStartedAtMs: Long = 0L
     private val playedPacketIds = LinkedHashSet<String>()
     private var initialPacketsLoaded = false
     private val lastReceivedChunks = ArrayDeque<String>()
+    private val sentPacketIds = ArrayDeque<String>()
+    private var activePacketRoomId: String = ""
     private var lastHandledPingAt: Long = 0L
+    private var recentlyActivatedRoomId: String? = null
+    private var recentlyActivatedAtMs: Long = 0L
 
     private fun isLocalOnlySession(): Boolean {
         return repository == null
     }
 
+    private fun resolveUserEmail(
+        user: FirebaseUser?,
+        emailOverride: String?,
+        storedEmail: String
+    ): String {
+        val candidates = listOfNotNull(
+            emailOverride?.trim(),
+            user?.email?.trim(),
+            user?.providerData?.firstNotNullOfOrNull { info -> info.email?.trim()?.takeIf { it.isNotBlank() } },
+            storedEmail.trim()
+        )
+        return candidates.firstOrNull { it.isNotBlank() }.orEmpty()
+    }
+
     @Synchronized
-    fun ensureInitialized(context: Context, userIdOverride: String? = null) {
+    fun ensureInitialized(
+        context: Context,
+        userIdOverride: String? = null,
+        emailOverride: String? = null
+    ) {
         val ctx = context.applicationContext
         appContext = ctx
         if (localRepository == null) {
@@ -130,6 +154,17 @@ object RadioSessionManager {
         if (uid.isBlank()) return
 
         if (localState.value.currentUserId == uid && settingsStore != null) {
+            val resolvedEmail = resolveUserEmail(user, emailOverride, localState.value.currentUserEmail)
+            if (resolvedEmail.isNotBlank() && resolvedEmail != localState.value.currentUserEmail) {
+                val updated = localState.value.settings.copy(userEmail = resolvedEmail)
+                settingsStore?.save(updated)
+                localState.update {
+                    it.copy(currentUserEmail = resolvedEmail, settings = updated)
+                }
+            }
+            if (roomsJob == null || roomsJob?.isActive != true) {
+                observeRooms()
+            }
             syncHardwarePttBridge()
             return
         }
@@ -137,11 +172,21 @@ object RadioSessionManager {
         // Switching accounts cleanly
         cancelAllJobs()
         audioEngine.setMuted(false)
+        recentlyActivatedRoomId = null
+        recentlyActivatedAtMs = 0L
+        sentPacketIds.clear()
+        activePacketRoomId = ""
 
         val store = UserSettingsStore(ctx, uid)
         settingsStore = store
-        val defaultName = user?.displayName ?: "صديق"
-        val initialSettings = store.load(defaultName = defaultName)
+        val defaultName = user?.displayName?.takeIf { it.isNotBlank() } ?: "صديق"
+        var initialSettings = store.load(defaultName = defaultName)
+        val resolvedEmail = resolveUserEmail(user, emailOverride, initialSettings.userEmail)
+        if (resolvedEmail.isNotBlank() && resolvedEmail != initialSettings.userEmail) {
+            initialSettings = initialSettings.copy(userEmail = resolvedEmail)
+            store.save(initialSettings)
+        }
+
         val initialMode = RadioMode.entries.firstOrNull {
             it.name == initialSettings.savedRadioMode
         } ?: RadioMode.PUSH_TO_TALK
@@ -154,7 +199,7 @@ object RadioSessionManager {
 
         localState.value = RadioSessionState(
             currentUserId = uid,
-            currentUserEmail = user?.email ?: "",
+            currentUserEmail = resolvedEmail,
             mode = initialMode,
             rogerBeepEnabled = initialSettings.rogerBeepEnabled,
             settings = initialSettings,
@@ -171,13 +216,12 @@ object RadioSessionManager {
         if (initialMode == RadioMode.ALWAYS_OFF) {
             RadioForegroundService.stop(ctx)
             FloatingPttService.stop(ctx)
-            return
-        }
-
-        if (initialSettings.floatingBubbleEnabled) {
+        } else if (initialSettings.floatingBubbleEnabled) {
             FloatingPttService.start(ctx)
         }
+
         backfillAvatarThumbnailIfNeeded(initialSettings)
+        syncUserProfileFromCloud(ctx, uid, defaultName, resolvedEmail)
         observeRooms()
     }
 
@@ -190,6 +234,133 @@ object RadioSessionManager {
 
     fun activeRoomNameOrDefault(): String {
         return localState.value.activeRoom?.roomName?.takeIf { it.isNotBlank() } ?: "غرفة لاسلكي"
+    }
+
+    private fun syncUserProfileFromCloud(
+        ctx: Context,
+        uid: String,
+        googleDefaultName: String,
+        resolvedEmail: String
+    ) {
+        val repo = repository ?: return
+        sessionScope.launch {
+            repo.fetchUserProfile().onSuccess { cloud ->
+                if (localState.value.currentUserId != uid) return@onSuccess
+                val currentSettings = localState.value.settings
+                if (cloud == null) {
+                    repo.saveUserProfile(currentSettings, resolvedEmail)
+                    return@onSuccess
+                }
+
+                val mergedEmail = listOf(
+                    resolvedEmail,
+                    cloud.email,
+                    currentSettings.userEmail
+                ).firstOrNull { it.isNotBlank() }.orEmpty()
+
+                val hasCustomLocalName = currentSettings.displayName.isNotBlank() &&
+                    currentSettings.displayName != "صديق" &&
+                    currentSettings.displayName != googleDefaultName
+
+                val mergedName = when {
+                    cloud.displayName.isNotBlank() -> cloud.displayName.trim()
+                    hasCustomLocalName -> currentSettings.displayName
+                    else -> googleDefaultName.ifBlank { "صديق" }
+                }
+
+                val mergedThumb = currentSettings.avatarThumbBase64.ifBlank {
+                    cloud.avatarBase64
+                }
+
+                val existingFileOk = !currentSettings.avatarUri.isNullOrBlank() &&
+                    File(currentSettings.avatarUri).exists()
+
+                var restoredAvatarUri = if (existingFileOk) currentSettings.avatarUri else null
+                if (restoredAvatarUri == null && mergedThumb.isNotBlank()) {
+                    restoredAvatarUri = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val bytes = Base64.decode(mergedThumb, Base64.DEFAULT)
+                            val file = File(ctx.filesDir, "avatar_${uid}_cloud.jpg")
+                            file.writeBytes(bytes)
+                            file.absolutePath
+                        }.getOrNull()
+                    }
+                }
+
+                val mergedSettings = currentSettings.copy(
+                    displayName = mergedName,
+                    userEmail = mergedEmail,
+                    avatarUri = restoredAvatarUri ?: currentSettings.avatarUri,
+                    avatarThumbBase64 = mergedThumb,
+                    memberStatus = cloud.memberStatus.takeIf { it.isNotBlank() } ?: currentSettings.memberStatus,
+                    glassOpacity = cloud.glassOpacity.coerceIn(0.25f, 1.0f),
+                    glassTheme = cloud.glassTheme.takeIf { it.isNotBlank() } ?: currentSettings.glassTheme,
+                    rogerBeepEnabled = cloud.rogerBeepEnabled,
+                    rogerBeepStyle = cloud.rogerBeepStyle.takeIf { it.isNotBlank() } ?: currentSettings.rogerBeepStyle,
+                    radioFxEnabled = cloud.radioFxEnabled,
+                    noiseSuppressionEnabled = cloud.noiseSuppressionEnabled,
+                    squelchEnabled = cloud.squelchEnabled,
+                    hapticEnabled = cloud.hapticEnabled,
+                    keepScreenOn = cloud.keepScreenOn,
+                    volumeKeyPttEnabled = cloud.volumeKeyPttEnabled,
+                    floatingBubbleEnabled = cloud.floatingBubbleEnabled,
+                    autoCheckUpdatesEnabled = cloud.autoCheckUpdatesEnabled,
+                    autoMuteSeconds = cloud.autoMuteSeconds.coerceIn(0, 600),
+                    micGain = cloud.micGain.coerceIn(1.0f, 2.0f),
+                    lastActiveRoomId = currentSettings.lastActiveRoomId.ifBlank { cloud.lastActiveRoomId }
+                )
+
+                settingsStore?.save(mergedSettings)
+                audioEngine.rogerBeepStyle = mergedSettings.rogerBeepStyle
+                audioEngine.radioFxEnabled = mergedSettings.radioFxEnabled
+                audioEngine.noiseSuppressionEnabled = mergedSettings.noiseSuppressionEnabled
+                audioEngine.squelchEnabled = mergedSettings.squelchEnabled
+
+                localState.update {
+                    it.copy(
+                        currentUserEmail = mergedEmail.ifBlank { it.currentUserEmail },
+                        settings = mergedSettings,
+                        rogerBeepEnabled = mergedSettings.rogerBeepEnabled
+                    )
+                }
+                syncHardwarePttBridge()
+
+                if (mergedSettings.floatingBubbleEnabled && localState.value.mode != RadioMode.ALWAYS_OFF) {
+                    FloatingPttService.start(ctx)
+                }
+
+                if (mergedEmail != cloud.email || (currentSettings.avatarThumbBase64.isNotBlank() && cloud.avatarBase64.isBlank())) {
+                    repo.saveUserProfile(mergedSettings, mergedEmail)
+                }
+
+                // If activeRoom was loaded before profile restored, ensure room shows restored name/avatar
+                localState.value.activeRoom?.let { active ->
+                    if (active.memberNames[uid] != mergedSettings.displayName) {
+                        repo.updateMemberDisplayName(active, mergedSettings.displayName)
+                    }
+                    if (mergedSettings.avatarThumbBase64.isNotBlank() &&
+                        active.memberAvatars[uid] != mergedSettings.avatarThumbBase64
+                    ) {
+                        repo.updateMemberAvatar(active, mergedSettings.avatarThumbBase64)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun scheduleCloudProfileSync(immediate: Boolean = false) {
+        val repo = repository ?: return
+        if (localState.value.currentUserId.isBlank()) return
+        profileSyncJob?.cancel()
+        profileSyncJob = sessionScope.launch {
+            if (!immediate) {
+                delay(450L)
+            }
+            val s = localState.value
+            if (s.currentUserId.isNotBlank()) {
+                repo.saveUserProfile(s.settings, s.currentUserEmail)
+            }
+        }
     }
 
     private fun backfillAvatarThumbnailIfNeeded(initialSettings: UserSettings) {
@@ -236,8 +407,12 @@ object RadioSessionManager {
         }
     }
 
+    private fun isWithinActivationGraceWindow(roomId: String?): Boolean {
+        if (roomId.isNullOrBlank() || roomId != recentlyActivatedRoomId) return false
+        return (System.currentTimeMillis() - recentlyActivatedAtMs) < 15_000L
+    }
+
     private fun observeRooms() {
-        if (localState.value.mode == RadioMode.ALWAYS_OFF) return
         val localMode = isLocalOnlySession()
         val repo = if (localMode) null else repository
         val localRepo = localRepository
@@ -260,53 +435,141 @@ object RadioSessionManager {
                     it.copy(errorMessage = toArabicErrorMessage(root, "تعذر الاتصال بالغرف السحابية"))
                 }
             }.collect { rooms ->
-                if (localState.value.mode == RadioMode.ALWAYS_OFF) return@collect
-                val currentActiveId = localState.value.activeRoom?.id
-                val matched = rooms.firstOrNull { it.id == currentActiveId } ?: rooms.firstOrNull()
-                localState.update { it.copy(myRooms = rooms, errorMessage = null) }
+                val currentActive = localState.value.activeRoom
+                val currentActiveId = currentActive?.id
+
+                if (recentlyActivatedRoomId != null && rooms.any { it.id == recentlyActivatedRoomId }) {
+                    recentlyActivatedRoomId = null
+                    recentlyActivatedAtMs = 0L
+                }
+
+                // Protect newly created/joined room during initial snapshot propagation
+                val effectiveRooms = if (
+                    currentActive != null &&
+                    isWithinActivationGraceWindow(currentActiveId) &&
+                    rooms.none { it.id == currentActiveId }
+                ) {
+                    (listOf(currentActive) + rooms).distinctBy { it.id }
+                } else {
+                    rooms
+                }
+
+                val preferredId = currentActiveId?.takeIf { it.isNotBlank() }
+                    ?: localState.value.settings.lastActiveRoomId
+                val matched = effectiveRooms.firstOrNull { it.id == preferredId }
+                    ?: effectiveRooms.firstOrNull()
+
+                localState.update { it.copy(myRooms = effectiveRooms, errorMessage = null) }
+
                 if (matched != null && matched.id != currentActiveId) {
                     selectRoom(matched)
-                } else if (matched == null && currentActiveId != null) {
-                    stopAllTransmission()
-                    roomDetailJob?.cancel()
-                    packetsJob?.cancel()
-                    chatJob?.cancel()
-                    localState.update { it.copy(activeRoom = null) }
-                    syncBackgroundService(null)
-                    syncHardwarePttBridge()
+                } else if (matched != null && matched.id == currentActiveId && matched != currentActive) {
+                    localState.update { it.copy(activeRoom = matched) }
+                } else if (matched == null && currentActiveId != null && !isWithinActivationGraceWindow(currentActiveId)) {
+                    clearActiveRoomState()
                 }
             }
         }
     }
 
-    fun selectRoom(room: CloudRoom) {
-        if (localState.value.mode == RadioMode.ALWAYS_OFF) return
-        val alreadyWatching = if (isLocalOnlySession()) {
-            roomDetailJob?.isActive == true
+    private fun clearActiveRoomState(notice: String? = null) {
+        stopAllTransmission()
+        roomDetailJob?.cancel()
+        packetsJob?.cancel()
+        chatJob?.cancel()
+        recentlyActivatedRoomId = null
+        recentlyActivatedAtMs = 0L
+        if (localState.value.settings.lastActiveRoomId.isNotBlank()) {
+            val cleared = localState.value.settings.copy(lastActiveRoomId = "")
+            settingsStore?.save(cleared)
+            localState.update {
+                it.copy(
+                    activeRoom = null,
+                    settings = cleared,
+                    chatMessages = emptyList(),
+                    errorMessage = notice ?: it.errorMessage
+                )
+            }
+            scheduleCloudProfileSync(immediate = false)
         } else {
-            packetsJob?.isActive == true
+            localState.update {
+                it.copy(
+                    activeRoom = null,
+                    chatMessages = emptyList(),
+                    errorMessage = notice ?: it.errorMessage
+                )
+            }
         }
-        if (localState.value.activeRoom?.id == room.id && alreadyWatching) {
+        syncBackgroundService(null)
+        syncHardwarePttBridge()
+    }
+
+    fun selectRoom(room: CloudRoom, markRecentlyActivated: Boolean = false) {
+        if (markRecentlyActivated) {
+            recentlyActivatedRoomId = room.id
+            recentlyActivatedAtMs = System.currentTimeMillis()
+        }
+
+        val inAlwaysOff = localState.value.mode == RadioMode.ALWAYS_OFF
+        val alreadyWatching = when {
+            inAlwaysOff -> false
+            isLocalOnlySession() -> roomDetailJob?.isActive == true
+            else -> packetsJob?.isActive == true
+        }
+        if (localState.value.activeRoom?.id == room.id && (alreadyWatching || inAlwaysOff)) {
             syncBackgroundService(room)
             return
         }
+
         stopAllTransmission()
         lastReceivedChunks.clear()
         lastHandledPingAt = room.lastPingAt
+        sentPacketIds.clear()
+        activePacketRoomId = room.id
+
+        val currentSettings = localState.value.settings
+        val updatedSettings = if (currentSettings.lastActiveRoomId != room.id) {
+            currentSettings.copy(lastActiveRoomId = room.id).also {
+                settingsStore?.save(it)
+            }
+        } else {
+            currentSettings
+        }
+
         localState.update {
             it.copy(
                 activeRoom = room,
+                settings = updatedSettings,
+                myRooms = if (it.myRooms.any { r -> r.id == room.id }) {
+                    it.myRooms.map { r -> if (r.id == room.id) room else r }
+                } else {
+                    listOf(room) + it.myRooms
+                },
                 errorMessage = null,
                 canReplayVoice = false,
                 lastVoiceSenderName = "",
                 chatMessages = emptyList()
             )
         }
+        if (updatedSettings !== currentSettings) {
+            scheduleCloudProfileSync(immediate = false)
+        }
+
         syncHardwarePttBridge()
         syncBackgroundService(room)
-        attachRoomListeners(room.id)
+
         val uid = localState.value.currentUserId
-        val thumb = localState.value.settings.avatarThumbBase64
+        val thumb = updatedSettings.avatarThumbBase64
+        val displayName = updatedSettings.displayName.trim()
+        if (displayName.isNotBlank() && room.memberNames[uid] != displayName) {
+            sessionScope.launch {
+                if (isLocalOnlySession()) {
+                    localRepository?.updateDisplayName(room.id, displayName)
+                } else {
+                    repository?.updateMemberDisplayName(room, displayName)
+                }
+            }
+        }
         if (thumb.isNotBlank() && room.memberAvatars[uid] != thumb) {
             sessionScope.launch {
                 if (isLocalOnlySession()) {
@@ -316,8 +579,12 @@ object RadioSessionManager {
                 }
             }
         }
-        if (localState.value.mode == RadioMode.ALWAYS_ON && localState.value.hasMicPermission) {
-            beginCloudTransmission()
+
+        if (!inAlwaysOff) {
+            attachRoomListeners(room.id)
+            if (localState.value.mode == RadioMode.ALWAYS_ON && localState.value.hasMicPermission) {
+                beginCloudTransmission()
+            }
         }
     }
 
@@ -360,7 +627,24 @@ object RadioSessionManager {
                     if (firestoreError == null && error is CancellationException) throw error
                 }
                 .collect { updatedRoom ->
-                    if (updatedRoom != null && localState.value.mode != RadioMode.ALWAYS_OFF) {
+                    if (updatedRoom == null) {
+                        if (!isWithinActivationGraceWindow(roomId) &&
+                            localState.value.activeRoom?.id == roomId
+                        ) {
+                            clearActiveRoomState("تم إغلاق الغرفة من قِبل المالك")
+                        }
+                        return@collect
+                    }
+                    if (uid.isNotBlank() && uid !in updatedRoom.memberUids) {
+                        if (!isWithinActivationGraceWindow(roomId) &&
+                            localState.value.activeRoom?.id == roomId
+                        ) {
+                            clearActiveRoomState("تمت إزالتك من الغرفة")
+                        }
+                        return@collect
+                    }
+
+                    if (localState.value.mode != RadioMode.ALWAYS_OFF) {
                         if (updatedRoom.lastPingAt > lastHandledPingAt &&
                             updatedRoom.lastPingUid.isNotBlank() &&
                             updatedRoom.lastPingUid != uid
@@ -625,6 +909,7 @@ object RadioSessionManager {
                 avatarThumbBase64 = thumbBase64
             )
         }
+        scheduleCloudProfileSync(immediate = true)
         if (!oldPath.isNullOrBlank() && oldPath != avatarFilePath) {
             runCatching {
                 val oldFile = File(oldPath)
@@ -678,7 +963,7 @@ object RadioSessionManager {
             result
                 .onSuccess { room ->
                     localState.update { it.copy(isBusy = false) }
-                    selectRoom(room)
+                    selectRoom(room, markRecentlyActivated = true)
                 }
                 .onFailure { err ->
                     localState.update {
@@ -724,7 +1009,7 @@ object RadioSessionManager {
             result
                 .onSuccess { room ->
                     localState.update { it.copy(isBusy = false) }
-                    selectRoom(room)
+                    selectRoom(room, markRecentlyActivated = true)
                 }
                 .onFailure { err ->
                     localState.update {
@@ -744,22 +1029,14 @@ object RadioSessionManager {
             localState.update { it.copy(isBusy = true, errorMessage = null) }
             if (isLocalOnlySession()) {
                 localRepository?.deleteRoom(room.id)
-                roomDetailJob?.cancel()
-                packetsJob?.cancel()
-                chatJob?.cancel()
-                localState.update { it.copy(isBusy = false, activeRoom = null) }
-                syncBackgroundService(null)
-                syncHardwarePttBridge()
+                localState.update { it.copy(isBusy = false) }
+                clearActiveRoomState()
                 return@launch
             }
             repository?.leaveRoom(room)
                 ?.onSuccess {
-                    roomDetailJob?.cancel()
-                    packetsJob?.cancel()
-                    chatJob?.cancel()
-                    localState.update { it.copy(isBusy = false, activeRoom = null) }
-                    syncBackgroundService(null)
-                    syncHardwarePttBridge()
+                    localState.update { it.copy(isBusy = false) }
+                    clearActiveRoomState()
                 }
                 ?.onFailure { err ->
                     localState.update {
@@ -780,22 +1057,14 @@ object RadioSessionManager {
             localState.update { it.copy(isBusy = true, errorMessage = null) }
             if (isLocalOnlySession()) {
                 localRepository?.deleteRoom(room.id)
-                roomDetailJob?.cancel()
-                packetsJob?.cancel()
-                chatJob?.cancel()
-                localState.update { it.copy(isBusy = false, activeRoom = null) }
-                syncBackgroundService(null)
-                syncHardwarePttBridge()
+                localState.update { it.copy(isBusy = false) }
+                clearActiveRoomState()
                 return@launch
             }
             repository?.deleteRoom(room.id)
                 ?.onSuccess {
-                    roomDetailJob?.cancel()
-                    packetsJob?.cancel()
-                    chatJob?.cancel()
-                    localState.update { it.copy(isBusy = false, activeRoom = null) }
-                    syncBackgroundService(null)
-                    syncHardwarePttBridge()
+                    localState.update { it.copy(isBusy = false) }
+                    clearActiveRoomState()
                 }
                 ?.onFailure { err ->
                     localState.update {
@@ -809,9 +1078,10 @@ object RadioSessionManager {
     }
 
     fun updateSettings(transform: (UserSettings) -> UserSettings) {
-        val previousName = localState.value.settings.displayName
-        val previousBubble = localState.value.settings.floatingBubbleEnabled
-        val updated = transform(localState.value.settings)
+        val previous = localState.value.settings
+        val updated = transform(previous)
+        if (updated == previous) return
+
         settingsStore?.save(updated)
         audioEngine.rogerBeepStyle = updated.rogerBeepStyle
         audioEngine.radioFxEnabled = updated.radioFxEnabled
@@ -826,16 +1096,16 @@ object RadioSessionManager {
         syncHardwarePttBridge()
         syncBackgroundService(localState.value.activeRoom)
         val ctx = appContext
-        if (ctx != null && updated.floatingBubbleEnabled != previousBubble) {
+        if (ctx != null && updated.floatingBubbleEnabled != previous.floatingBubbleEnabled) {
             if (updated.floatingBubbleEnabled && localState.value.mode != RadioMode.ALWAYS_OFF) {
                 FloatingPttService.start(ctx)
             } else {
                 FloatingPttService.stop(ctx)
             }
         }
-        if (updated.displayName != previousName) {
+        if (updated.displayName != previous.displayName) {
             val active = localState.value.activeRoom
-            if (active != null && localState.value.mode != RadioMode.ALWAYS_OFF) {
+            if (active != null) {
                 sessionScope.launch {
                     if (isLocalOnlySession()) {
                         localRepository?.updateDisplayName(active.id, updated.displayName)
@@ -844,6 +1114,18 @@ object RadioSessionManager {
                     }
                 }
             }
+        }
+
+        val onlyStatsChanged = updated.copy(
+            totalTxSeconds = previous.totalTxSeconds,
+            totalTxCount = previous.totalTxCount
+        ) == previous
+
+        if (!onlyStatsChanged) {
+            val profileIdentityChanged = updated.displayName != previous.displayName ||
+                updated.avatarThumbBase64 != previous.avatarThumbBase64 ||
+                updated.memberStatus != previous.memberStatus
+            scheduleCloudProfileSync(immediate = profileIdentityChanged)
         }
     }
 
@@ -914,7 +1196,14 @@ object RadioSessionManager {
         val updatedSettings = current.settings.copy(savedRadioMode = RadioMode.ALWAYS_OFF.name)
         settingsStore?.save(updatedSettings)
         stopAllTransmission(playTone = false)
-        cancelAllJobs()
+        autoMuteJob?.cancel()
+        roomDetailJob?.cancel()
+        packetsJob?.cancel()
+        chatJob?.cancel()
+        autoMuteJob = null
+        roomDetailJob = null
+        packetsJob = null
+        chatJob = null
         audioEngine.setMuted(true)
         localState.update {
             it.copy(
@@ -1023,13 +1312,24 @@ object RadioSessionManager {
                 val active = localState.value.activeRoom ?: return@startTransmitting
                 if (!isLocalOnlySession()) {
                     sessionScope.launch {
-                        repository?.sendVoicePacket(
+                        val packetId = repository?.sendVoicePacket(
                             roomId = active.id,
                             memberUids = active.memberUids,
                             audioBase64 = audioBase64,
                             speakerName = localState.value.settings.displayName,
                             channel = 1
-                        )
+                        )?.getOrNull()
+                        if (!packetId.isNullOrBlank()) {
+                            if (activePacketRoomId != active.id) {
+                                sentPacketIds.clear()
+                                activePacketRoomId = active.id
+                            }
+                            sentPacketIds.addLast(packetId)
+                            if (sentPacketIds.size > 10) {
+                                val oldest = sentPacketIds.removeFirst()
+                                repository?.deleteVoicePacket(active.id, oldest)
+                            }
+                        }
                     }
                 }
             }
@@ -1075,11 +1375,13 @@ object RadioSessionManager {
         roomDetailJob?.cancel()
         packetsJob?.cancel()
         chatJob?.cancel()
+        profileSyncJob?.cancel()
         autoMuteJob = null
         roomsJob = null
         roomDetailJob = null
         packetsJob = null
         chatJob = null
+        profileSyncJob = null
     }
 
     fun shutdownCurrentSession(context: Context) {
@@ -1094,6 +1396,10 @@ object RadioSessionManager {
         RadioForegroundService.stop(context)
         FloatingPttService.stop(context)
         settingsStore = null
+        recentlyActivatedRoomId = null
+        recentlyActivatedAtMs = 0L
+        sentPacketIds.clear()
+        activePacketRoomId = ""
         localState.value = RadioSessionState()
     }
 }

@@ -293,3 +293,53 @@ test("Rejects shadow fields, immutable field edits, non-ASCII room IDs, and unfi
     aliceDb.collection("rooms").where("memberUids", "array-contains", ALICE_UID).get()
   );
 });
+
+test("User profile backup allows owner read/write and blocks other users or shadow fields", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      email: "alice@example.com",
+      displayName: "Alice",
+      avatarBase64: "iVBORw0KGgo=",
+      memberStatus: "متاح",
+      glassOpacity: 0.75,
+      glassTheme: "CYAN",
+      rogerBeepEnabled: true,
+      rogerBeepStyle: "CLASSIC",
+      radioFxEnabled: false,
+      noiseSuppressionEnabled: true,
+      squelchEnabled: true,
+      hapticEnabled: true,
+      keepScreenOn: true,
+      volumeKeyPttEnabled: true,
+      floatingBubbleEnabled: false,
+      autoCheckUpdatesEnabled: true,
+      autoMuteSeconds: 0,
+      micGain: 1.2,
+      lastActiveRoomId: "WAVE42",
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      displayName: "Hacked",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      displayName: "Alice",
+      isAdmin: true,
+      updatedAt: now,
+    })
+  );
+});

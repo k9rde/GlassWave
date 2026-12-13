@@ -113,6 +113,7 @@ private fun AppContent(maxRefreshRate: Int) {
             if (firebaseAvailable) runCatching { Firebase.auth.currentUser }.getOrNull() else null
         )
     }
+    var signedOutManually by remember { mutableStateOf(false) }
 
     val requiredPermissions = remember {
         buildList {
@@ -151,7 +152,9 @@ private fun AppContent(maxRefreshRate: Int) {
 
     if (activeUid == null) {
         AuthScreen(
+            skipAutoSignIn = signedOutManually,
             onAuthSuccess = {
+                signedOutManually = false
                 if (firebaseAvailable) {
                     currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
                 }
@@ -172,6 +175,7 @@ private fun AppContent(maxRefreshRate: Int) {
             WalkieTalkieScreen(
                 viewModel = vm,
                 onSignOutClick = {
+                    signedOutManually = true
                     RadioSessionManager.shutdownCurrentSession(context)
                     signOut(
                         context = context,

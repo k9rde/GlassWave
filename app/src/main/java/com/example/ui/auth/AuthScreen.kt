@@ -47,13 +47,14 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.data.FirebaseSafety
+import com.example.data.UserSettingsStore
 import com.example.data.findActivity
+import com.example.service.RadioSessionManager
 import com.example.ui.RadioMode
 import com.example.ui.components.LiquidAuroraBackground
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.LuxuryGlassIconBadge
 import com.example.ui.theme.ElectricSapphire
-import com.example.ui.theme.GlassWhite
 import com.example.ui.theme.LiquidCyan
 import com.example.ui.theme.ObsidianDeep
 import com.example.ui.theme.RubyCrimson
@@ -71,6 +72,25 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+
+private fun persistSignedInGoogleMetadata(
+    context: Context,
+    uid: String,
+    googleEmail: String,
+    googleName: String
+) {
+    if (uid.isBlank()) return
+    val store = UserSettingsStore(context, uid)
+    val loaded = store.load(defaultName = googleName.ifBlank { "صديق" })
+    val cleanEmail = googleEmail.trim()
+    val updated = if (cleanEmail.isNotBlank() && cleanEmail != loaded.userEmail) {
+        loaded.copy(userEmail = cleanEmail)
+    } else {
+        loaded
+    }
+    store.save(updated)
+    RadioSessionManager.ensureInitialized(context, userIdOverride = uid, emailOverride = cleanEmail)
+}
 
 fun attemptAutoSignIn(
     context: Context,
@@ -106,10 +126,17 @@ fun attemptAutoSignIn(
         try {
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(
-                    GoogleAuthProvider.getCredential(token, null)
+                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                val authResult = Firebase.auth.signInWithCredential(
+                    GoogleAuthProvider.getCredential(googleCred.idToken, null)
                 ).await()
+                val uid = authResult.user?.uid ?: Firebase.auth.currentUser?.uid.orEmpty()
+                persistSignedInGoogleMetadata(
+                    context = context,
+                    uid = uid,
+                    googleEmail = googleCred.id,
+                    googleName = googleCred.displayName.orEmpty()
+                )
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
@@ -151,11 +178,17 @@ fun onGoogleSignInClicked(
                 }
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
                 val authResult = Firebase.auth.signInWithCredential(
-                    GoogleAuthProvider.getCredential(token, null)
+                    GoogleAuthProvider.getCredential(googleCred.idToken, null)
                 ).await()
                 val uid = authResult.user?.uid ?: Firebase.auth.currentUser?.uid.orEmpty()
+                persistSignedInGoogleMetadata(
+                    context = context,
+                    uid = uid,
+                    googleEmail = googleCred.id,
+                    googleName = googleCred.displayName.orEmpty()
+                )
                 onAuthSuccess(uid)
             } else {
                 onAuthError("نوع بيانات الاعتماد غير متوقع")
@@ -194,6 +227,7 @@ fun signOut(
 
 @Composable
 fun AuthScreen(
+    skipAutoSignIn: Boolean = false,
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
@@ -203,14 +237,16 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {},
-            scope = scope
-        )
+    LaunchedEffect(skipAutoSignIn) {
+        if (!skipAutoSignIn) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = onAuthSuccess,
+                onUnauthenticated = {},
+                scope = scope
+            )
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {

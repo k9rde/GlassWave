@@ -2,11 +2,11 @@
   "serverStatus": "online",
   "serverMessage": "خوادم الربط الصوتي السحابي تعمل بكفاءة عالية (Online)",
   "hasUpdate": true,
-  "versionCode": 19,
-  "latestVersion": "3.0.7",
-  "releaseDate": "2026-12-12",
+  "versionCode": 20,
+  "latestVersion": "3.0.8",
+  "releaseDate": "2026-12-13",
   "apkSizeMb": 30.0,
   "downloadUrl": "https://k9rde.github.io/GlassWave/glasswave.apk",
-  "updateMessage": "تحديث GlassWave (v3.0.7):\n• تسجيل دخول مباشر عبر حساب Google لدخول جميع الغرف السحابية بسلاسة.\n• واجهة تحديثات حيّة داخل التطبيق مع شرائح التفاصيل وإلغاء التنزيل.\n• تحكم حي بشفافية الزجاج السائل وفحص تلقائي للتحديثات.",
+  "updateMessage": "تحديث GlassWave (v3.0.8):\n• إصلاح اختفاء الغرف ومنع الخروج التلقائي منها.\n• حفظ واستعادة الاسم والصورة الشخصية والإيميل سحابياً عند تسجيل الخروج والدخول.\n• إصلاح ماسح QR وتحسين عرض الأخطاء والتبديل بين الغرف.",
   "announcement": ""
 }

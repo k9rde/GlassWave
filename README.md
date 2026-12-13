@@ -53,7 +53,7 @@
 
 <div align="center">
 
-<a href="https://k9rde.github.io/GlassWave/?v=3.0.7">
+<a href="https://k9rde.github.io/GlassWave/?v=3.0.8">
   <img src="https://img.shields.io/badge/🌐_صفحة_التحميل_الرسمية-k9rde.github.io%2FGlassWave-0284c7?style=for-the-badge" alt="Download Page" />
 </a>
 &nbsp;

@@ -343,7 +343,9 @@ fun WalkieTalkieScreen(
                 // Cloud Room Card (Works across any house / any network!)
                 CloudRoomGlassCard(
                     activeRoom = state.activeRoom,
+                    myRooms = state.myRooms,
                     memberStatus = state.settings.memberStatus,
+                    onSelectRoom = { viewModel.selectRoom(it) },
                     onCreateRoomClick = { showCreateDialog = true },
                     onJoinRoomClick = {
                         joinRoomCodeInput = ""
@@ -475,50 +477,55 @@ fun WalkieTalkieScreen(
                 }
             }
 
-            // Error or Mic Permission Banner
+            // Mic Permission Banner
             AnimatedVisibility(
-                visible = !state.hasMicPermission || state.errorMessage != null,
+                visible = !state.hasMicPermission,
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
-                if (!state.hasMicPermission) {
-                    MicPermissionGlassBanner(
-                        onRequestPermission = {
-                            multiPermissionLauncher.launch(requiredPermissions)
-                        }
-                    )
-                } else if (state.errorMessage != null) {
-                    LiquidGlassSurface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
-                        accentColor = RubyCrimson,
-                        tintAlpha = 0.18f,
-                        borderAlpha = 0.45f
+                MicPermissionGlassBanner(
+                    onRequestPermission = {
+                        multiPermissionLauncher.launch(requiredPermissions)
+                    }
+                )
+            }
+
+            // Error Banner (shown independently of mic permission status)
+            AnimatedVisibility(
+                visible = state.errorMessage != null,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                LiquidGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    accentColor = RubyCrimson,
+                    tintAlpha = 0.18f,
+                    borderAlpha = 0.45f
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Text(
+                            text = state.errorMessage ?: "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = GlassWhite,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { viewModel.clearErrorMessage() },
+                            modifier = Modifier.size(36.dp)
                         ) {
-                            Text(
-                                text = state.errorMessage ?: "",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = GlassWhite,
-                                modifier = Modifier.weight(1f)
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "إغلاق التنبيه",
+                                tint = GlassWhite.copy(alpha = 0.85f),
+                                modifier = Modifier.size(18.dp)
                             )
-                            IconButton(
-                                onClick = { viewModel.clearErrorMessage() },
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "إغلاق التنبيه",
-                                    tint = GlassWhite.copy(alpha = 0.85f),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
                         }
                     }
                 }
@@ -1312,7 +1319,9 @@ private fun TopGlassHeader(
 @Composable
 private fun CloudRoomGlassCard(
     activeRoom: CloudRoom?,
+    myRooms: List<CloudRoom>,
     memberStatus: String,
+    onSelectRoom: (CloudRoom) -> Unit,
     onCreateRoomClick: () -> Unit,
     onJoinRoomClick: () -> Unit,
     onCopyCode: (String) -> Unit,
@@ -1461,6 +1470,35 @@ private fun CloudRoomGlassCard(
                             color = GlassWhite,
                             maxLines = 1
                         )
+                    }
+                }
+
+                if (myRooms.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        myRooms.forEach { roomItem ->
+                            val selected = roomItem.id == activeRoom.id
+                            LiquidGlassSurface(
+                                modifier = Modifier.clickable { onSelectRoom(roomItem) },
+                                shape = RoundedCornerShape(12.dp),
+                                accentColor = if (selected) themeColor else GlassWhite,
+                                tintAlpha = if (selected) 0.24f else 0.08f,
+                                borderAlpha = if (selected) 0.55f else 0.2f
+                            ) {
+                                Text(
+                                    text = roomItem.roomName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) GlassWhite else TextSecondary,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
                     }
                 }
             } else {

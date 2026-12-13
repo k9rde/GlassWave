@@ -281,17 +281,44 @@ fun QrScannerDialog(
                                                 try {
                                                     val plane = imageProxy.planes[0]
                                                     val buffer = plane.buffer
-                                                    val bytes = ByteArray(buffer.remaining())
-                                                    buffer.get(bytes)
-                                                    val rowStride = plane.rowStride.coerceAtLeast(imageProxy.width)
+                                                    buffer.rewind()
+                                                    val width = imageProxy.width
+                                                    val height = imageProxy.height
+                                                    val rowStride = plane.rowStride
+                                                    val pixelStride = plane.pixelStride
+                                                    val yBytes = ByteArray(width * height)
+                                                    if (pixelStride == 1 && rowStride == width && buffer.remaining() >= yBytes.size) {
+                                                        buffer.get(yBytes)
+                                                    } else {
+                                                        val rowBuf = ByteArray(rowStride)
+                                                        val limit = buffer.limit()
+                                                        for (row in 0 until height) {
+                                                            val rowStart = row * rowStride
+                                                            if (rowStart >= limit) break
+                                                            buffer.position(rowStart)
+                                                            val avail = (limit - rowStart).coerceAtMost(rowStride)
+                                                            buffer.get(rowBuf, 0, avail)
+                                                            if (pixelStride == 1) {
+                                                                val copyLen = avail.coerceAtMost(width)
+                                                                System.arraycopy(rowBuf, 0, yBytes, row * width, copyLen)
+                                                            } else {
+                                                                for (col in 0 until width) {
+                                                                    val idx = col * pixelStride
+                                                                    if (idx < avail) {
+                                                                        yBytes[row * width + col] = rowBuf[idx]
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                     val source = PlanarYUVLuminanceSource(
-                                                        bytes,
-                                                        rowStride,
-                                                        imageProxy.height,
+                                                        yBytes,
+                                                        width,
+                                                        height,
                                                         0,
                                                         0,
-                                                        imageProxy.width,
-                                                        imageProxy.height,
+                                                        width,
+                                                        height,
                                                         false
                                                     )
                                                     val bitmap = BinaryBitmap(HybridBinarizer(source))

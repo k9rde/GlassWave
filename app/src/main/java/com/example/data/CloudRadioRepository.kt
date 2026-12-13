@@ -103,20 +103,81 @@ class CloudRadioRepository(private val db: FirebaseFirestore) {
         )
     }
 
+    suspend fun fetchUserProfile(): Result<CloudUserProfile?> {
+        val uid = runCatching { requireUserId() }.getOrNull() ?: return Result.success(null)
+        val path = "users/$uid"
+        return try {
+            val snap = db.collection("users").document(uid).get().await()
+            if (!snap.exists()) return Result.success(null)
+            val profile = snap.toObject(
+                CloudUserProfile::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            Result.success(profile)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveUserProfile(settings: UserSettings, email: String): Result<Unit> {
+        val uid = runCatching { requireUserId() }.getOrNull() ?: return Result.success(Unit)
+        val path = "users/$uid"
+        return try {
+            val cleanName = settings.displayName.trim().ifBlank { currentDisplayName() }.take(40)
+            val cleanEmail = email.trim().ifBlank { settings.userEmail.trim() }.take(160)
+            val payload = mapOf(
+                "uid" to uid,
+                "email" to cleanEmail,
+                "displayName" to cleanName,
+                "avatarBase64" to settings.avatarThumbBase64.take(12000),
+                "memberStatus" to settings.memberStatus.trim().ifBlank { "متاح" }.take(24),
+                "glassOpacity" to settings.glassOpacity.coerceIn(0.25f, 1.0f),
+                "glassTheme" to settings.glassTheme.take(24),
+                "rogerBeepEnabled" to settings.rogerBeepEnabled,
+                "rogerBeepStyle" to settings.rogerBeepStyle.take(24),
+                "radioFxEnabled" to settings.radioFxEnabled,
+                "noiseSuppressionEnabled" to settings.noiseSuppressionEnabled,
+                "squelchEnabled" to settings.squelchEnabled,
+                "hapticEnabled" to settings.hapticEnabled,
+                "keepScreenOn" to settings.keepScreenOn,
+                "volumeKeyPttEnabled" to settings.volumeKeyPttEnabled,
+                "floatingBubbleEnabled" to settings.floatingBubbleEnabled,
+                "autoCheckUpdatesEnabled" to settings.autoCheckUpdatesEnabled,
+                "autoMuteSeconds" to settings.autoMuteSeconds.coerceIn(0, 600),
+                "micGain" to settings.micGain.coerceIn(1.0f, 2.5f),
+                "lastActiveRoomId" to settings.lastActiveRoomId.trim().take(32),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("users").document(uid).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     fun observeVoicePackets(roomId: String): Flow<List<VoicePacket>> = flow {
         val uid = requireUserId()
         val path = "rooms/$roomId/packets"
         emitAll(
             db.collection("rooms").document(roomId).collection("packets")
                 .whereArrayContains("memberUids", uid)
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(6)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
                         VoicePacket::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
+                        .sortedWith(
+                            compareByDescending<VoicePacket> { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                                .thenByDescending { it.createdAt?.nanoseconds ?: Int.MAX_VALUE }
+                        )
+                        .take(8)
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -302,10 +363,9 @@ class CloudRadioRepository(private val db: FirebaseFirestore) {
         return try {
             val uid = requireUserId()
             val clean = displayName.trim().take(40).ifBlank { currentDisplayName() }
-            val updatedNames = room.memberNames + (uid to clean)
             db.collection("rooms").document(room.id).update(
                 mapOf(
-                    "memberNames" to updatedNames,
+                    "memberNames.$uid" to clean,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -322,12 +382,16 @@ class CloudRadioRepository(private val db: FirebaseFirestore) {
         val path = "rooms/${room.id}"
         return try {
             val uid = requireUserId()
-            val remaining = room.memberUids.filter { it != uid }
+            val docRef = db.collection("rooms").document(room.id)
+            val snap = docRef.get().await()
+            if (!snap.exists()) return Result.success(Unit)
+            val liveRoom = snap.toObject(CloudRoom::class.java) ?: room
+            val remaining = liveRoom.memberUids.filter { it != uid }
             if (remaining.isEmpty()) {
-                db.collection("rooms").document(room.id).delete().await()
+                docRef.delete().await()
                 return Result.success(Unit)
             }
-            db.collection("rooms").document(room.id).update(
+            docRef.update(
                 mapOf(
                     "memberUids" to FieldValue.arrayRemove(uid),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -386,7 +450,7 @@ class CloudRadioRepository(private val db: FirebaseFirestore) {
         audioBase64: String,
         speakerName: String? = null,
         channel: Int = 1
-    ): Result<Unit> {
+    ): Result<String> {
         val docRef = db.collection("rooms").document(roomId).collection("packets").document()
         val path = docRef.path
         return try {
@@ -405,7 +469,7 @@ class CloudRadioRepository(private val db: FirebaseFirestore) {
                 "createdAt" to FieldValue.serverTimestamp()
             )
             docRef.set(payload).await()
-            Result.success(Unit)
+            Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -414,15 +478,22 @@ class CloudRadioRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun deleteVoicePacket(roomId: String, packetId: String) {
+        runCatching {
+            db.collection("rooms").document(roomId)
+                .collection("packets").document(packetId)
+                .delete().await()
+        }
+    }
+
     suspend fun updateMemberStatus(room: CloudRoom, status: String): Result<Unit> {
         val path = "rooms/${room.id}"
         return try {
             val uid = requireUserId()
             val clean = status.trim().ifBlank { "متاح" }.take(24)
-            val updated = room.memberStatuses + (uid to clean)
             db.collection("rooms").document(room.id).update(
                 mapOf(
-                    "memberStatuses" to updated,
+                    "memberStatuses.$uid" to clean,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -440,10 +511,10 @@ class CloudRadioRepository(private val db: FirebaseFirestore) {
         return try {
             val uid = requireUserId()
             val safe = avatarBase64.take(12000)
-            val updated = if (safe.isBlank()) room.memberAvatars - uid else room.memberAvatars + (uid to safe)
+            val value: Any = if (safe.isBlank()) FieldValue.delete() else safe
             db.collection("rooms").document(room.id).update(
                 mapOf(
-                    "memberAvatars" to updated,
+                    "memberAvatars.$uid" to value,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -460,11 +531,9 @@ class CloudRadioRepository(private val db: FirebaseFirestore) {
         val path = "rooms/${room.id}"
         return try {
             val uid = requireUserId()
-            val current = room.memberTxCounts[uid] ?: 0
-            val updated = room.memberTxCounts + (uid to (current + 1))
             db.collection("rooms").document(room.id).update(
                 mapOf(
-                    "memberTxCounts" to updated,
+                    "memberTxCounts.$uid" to FieldValue.increment(1),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -611,14 +680,17 @@ class CloudRadioRepository(private val db: FirebaseFirestore) {
         emitAll(
             db.collection("rooms").document(roomId).collection("messages")
                 .whereArrayContains("memberUids", uid)
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(30)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
                         RoomChatMessage::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).reversed()
+                    )
+                        .sortedWith(
+                            compareBy<RoomChatMessage> { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                                .thenBy { it.createdAt?.nanoseconds ?: Int.MAX_VALUE }
+                        )
+                        .takeLast(40)
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
